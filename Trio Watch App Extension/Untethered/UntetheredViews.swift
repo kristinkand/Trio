@@ -69,12 +69,6 @@ struct UntetheredStatusView: View {
                         }
                     }
                     if manager.isActive { tiles }
-                    if manager.isActive {
-                        // remote commands come through the phone, or as LoopFollow's copy pushed straight to the watch
-                        note(
-                            "Remote boluses and meals reach the watch through the iPhone while it is online, or straight from LoopFollow when it sends to the watch. The watch refuses commands sent more than 10 minutes ago."
-                        )
-                    }
                     if manager.isActive || unsynced > 0 { historyButton }
                     if manager.isActive, let mode = data.grant?.dosingMode { loopModePicker(mode) }
                     alerts(now: context.date)
@@ -83,6 +77,13 @@ struct UntetheredStatusView: View {
                     Button { showLog = true } label: {
                         Label("Log", systemImage: "doc.text")
                             .font(.footnote)
+                    }
+                    if manager.isActive {
+                        // remote commands come through the phone, or as LoopFollow's copy pushed straight to the
+                        // watch; at the bottom, as background (28 November)
+                        note(
+                            "Remote boluses and meals reach the watch through the iPhone while it is online, or straight from LoopFollow when it sends to the watch. The watch refuses commands sent more than 10 minutes ago."
+                        )
                     }
                 }
                 .padding(.horizontal, 4)
