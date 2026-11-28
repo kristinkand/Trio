@@ -13,17 +13,19 @@ struct TrioMainWatchView: View {
     @State private var untethered = UntetheredWatchManager.shared
     /// Watch mode's sheet, from a long press on the bubble.
     @State private var showWatchModeSheet = false
+    @State private var showingSnoozeOptions = false
 
-    // Pages in order: bubble, chart, devices (pump and sensor lifetime), alarm snooze, untethered mode's status page
-    // (start, hand back, history, the log), the watch's own G7 reader (its switch), and last, while it loops, the
-    // watch's own loop status.
-    private let devicesPage = 2
-    private let snoozePage = 3
+    // Pages in order: bubble, chart (with the alarm bell), alarm snooze, devices (pump and sensor lifetime),
+    // untethered mode's status page (start, hand back, history, the log), the watch's own G7 reader (its switch), and
+    // last, while it loops, the watch's own loop status. Snooze before devices: asked for by the second tester
+    // (28 November), the alarms are reached more often.
+    private let snoozePage = 2
+    private let devicesPage = 3
     /// Untethered mode off on the phone: no status page, but a session still running keeps it.
     private var showsUntethered: Bool { state.untetheredMode || untethered.isActive }
-    private var statusPage: Int { snoozePage + 1 }
+    private var statusPage: Int { devicesPage + 1 }
     /// The watch's own loop status, while it loops.
-    private var watchSensorPage: Int { (showsUntethered ? statusPage : snoozePage) + 1 }
+    private var watchSensorPage: Int { (showsUntethered ? statusPage : devicesPage) + 1 }
     /// Last, while it loops.
     private var loopPage: Int? { untethered.isActive ? watchSensorPage + 1 : nil }
     private var lastPage: Int { loopPage ?? watchSensorPage }
@@ -212,17 +214,17 @@ struct TrioMainWatchView: View {
                 )
                 .tag(1)
 
-                // Page 3: pump and sensor lifetime (EJM0/Trio's Devices page, Elias Maurer)
+                // Page 3: alarm snooze (nightscout/Trio#1576, t1dude)
+                AlarmSnoozeView(state: state)
+                    .tag(snoozePage)
+
+                // Page 4: pump and sensor lifetime (EJM0/Trio's Devices page, Elias Maurer)
                 PeripheralsView(
                     state: state,
                     isWatchStateDated: isWatchStateDated || isSessionUnreachable,
                     own: ownDevices
                 )
                 .tag(devicesPage)
-
-                // Page 4: alarm snooze (nightscout/Trio#1576, t1dude)
-                AlarmSnoozeView(state: state)
-                    .tag(snoozePage)
 
                 if showsUntethered {
                     UntetheredStatusView(manager: untethered).tag(statusPage)
@@ -333,8 +335,30 @@ struct TrioMainWatchView: View {
                         }
                         .tint(isTempTargetActive ? Color.loopGreen.opacity(0.75) : nil)
                         .disabled(isPhoneDataUnusable)
+                    } else if currentPage == 1 {
+                        // the alarm bell under the chart: snoozed or not at a glance, one tap from the snooze choices
+                        Button {
+                            showingSnoozeOptions = true
+                        } label: {
+                            TimelineView(.periodic(from: .now, by: 15)) { context in
+                                let minutes = max(Int(ceil(state.snoozeUntilDate.timeIntervalSince(context.date) / 60)), 0)
+                                HStack(spacing: 3) {
+                                    Image(systemName: minutes > 0 ? "bell.slash.fill" : "bell.fill")
+                                    if minutes > 0 {
+                                        Text(minutes < 120 ? "\(minutes) m" : "\((minutes + 30) / 60) h")
+                                            .font(.caption2).fontWeight(.bold).fontDesign(.rounded)
+                                    }
+                                }
+                                .foregroundStyle(minutes > 0 ? Color.secondary : Color.primary)
+                            }
+                        }
+                        .accessibilityLabel(Text("Alarms"))
+                        .accessibilityHint(Text(String(localized: "Opens snooze options", comment: "Accessibility hint")))
                     }
                 }
+            }
+            .sheet(isPresented: $showingSnoozeOptions) {
+                AlarmSnoozeOptionsView(state: state) { showingSnoozeOptions = false }
             }
             .fullScreenCover(isPresented: $showingTreatmentMenuSheet) {
                 TreatmentMenuView(deviceType: state.deviceType, selectedTreatment: $selectedTreatment) {
