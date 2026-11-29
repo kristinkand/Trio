@@ -1066,6 +1066,31 @@ extension UntetheredWatchManager {
         publishToWatchState()
     }
 
+    /// Changed on the watch: the same id and record key, so the phone replaces its entry (`carbs` of a known id).
+    func editCarbs(id: String, grams: Int, at date: Date) {
+        guard let grant = data.grant, let old = data.carbs.first(where: { $0.id == id }) else { return }
+        let entry = CarbsEntry(
+            id: id,
+            createdAt: old.createdAt,
+            actualDate: date,
+            carbs: min(Decimal(grams), grant.maxCarbs),
+            fat: old.fat,
+            protein: old.protein,
+            note: old.note,
+            enteredBy: old.enteredBy,
+            isFPU: old.isFPU,
+            fpuID: old.fpuID
+        )
+        store.update { $0.carbs = $0.carbs.map { $0.id == id ? entry : $0 } }
+        store.record(
+            UntetheredRecord(key: UntetheredRecord.carbsKey(id), date: date, kind: .carbs(entry)),
+            epoch: data.session.epoch
+        )
+        Task { await WatchLogger.shared.log("⌚️ Untethered: carbs edited on the watch: \(grams) g", force: true) }
+        refresh()
+        runLoop(.treatment)
+    }
+
     func deleteCarbs(id: String) {
         store.update { $0.carbs.removeAll { $0.id == id } }
         store.record(
