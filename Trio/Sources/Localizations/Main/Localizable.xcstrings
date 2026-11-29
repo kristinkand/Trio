@@ -6147,6 +6147,9 @@
         }
       }
     },
+    "–" : {
+
+    },
     "– –" : {
       "localizations" : {
         "bg" : {
@@ -11892,6 +11895,9 @@
         }
       }
     },
+    "%@ Start Here" : {
+
+    },
     "%@-%@" : {
       "localizations" : {
         "bg" : {
@@ -14273,6 +14279,9 @@
         }
       }
     },
+    "%lld days of history" : {
+
+    },
     "%lld g" : {
       "localizations" : {
         "bg" : {
@@ -15184,6 +15193,74 @@
           }
         }
       }
+    },
+    "%lld%% after a prebolus for an unannounced meal" : {
+
+    },
+    "%lld%% after breakfast" : {
+
+    },
+    "%lld%% after correction boluses" : {
+
+    },
+    "%lld%% after dinner" : {
+
+    },
+    "%lld%% after lunch" : {
+
+    },
+    "%lld%% after meal boluses" : {
+
+    },
+    "%lld%% after SMBs for an unannounced meal" : {
+
+    },
+    "%lld%% after snacks" : {
+
+    },
+    "%lld%% around midday" : {
+
+    },
+    "%lld%% at night" : {
+
+    },
+    "%lld%% between %@ and %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lld%% between %2$@ and %3$@"
+          }
+        }
+      }
+    },
+    "%lld%% in the afternoon" : {
+
+    },
+    "%lld%% in the evening" : {
+
+    },
+    "%lld%% in the morning" : {
+
+    },
+    "%lld%% on day %lld of an infusion site" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lld%% on day %2$lld of an infusion site"
+          }
+        }
+      }
+    },
+    "%lld%% with a manual prebolus" : {
+
+    },
+    "%lld%% with more than 2 U insulin on board" : {
+
+    },
+    "%lld×" : {
+
     },
     "•" : {
       "localizations" : {
@@ -25220,6 +25297,9 @@
         }
       }
     },
+    "3 Months" : {
+
+    },
     "3. Tap on \"Data Access & Devices\"." : {
       "localizations" : {
         "bg" : {
@@ -29278,6 +29358,9 @@
         }
       }
     },
+    "A low follows within a few hours of a meal or correction bolus. Often a sign of too much insulin for the carbs or the correction." : {
+
+    },
     "A lower 'Half Basal Target' setting will reduce the basal and raise the ISF earlier, at a lower target glucose." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29805,6 +29888,12 @@
           }
         }
       }
+    },
+    "A rise at the same clock time each day points to basal. A rise that follows getting up, whenever that is, usually does not." : {
+
+    },
+    "A rise several hours after a meal is not explained by the carbs alone, so the carb ratio is usually not the setting to change." : {
+
     },
     "A Temporary Target replaces the current Target Glucose specified in Therapy settings." : {
       "localizations" : {
@@ -30594,6 +30683,9 @@
         }
       }
     },
+    "About the Scenarios" : {
+
+    },
     "About this source" : {
       "comment" : "About this source",
       "localizations" : {
@@ -30855,6 +30947,25 @@
           }
         }
       }
+    },
+    "Above %@" : {
+
+    },
+    "Above %@ through %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Above %1$@ through %2$@"
+          }
+        }
+      }
+    },
+    "Above 180 through 250 mg/dL" : {
+      "comment" : "Percentage of glucose readings in the high GRI range."
+    },
+    "Above 250 mg/dL" : {
+      "comment" : "Percentage of glucose readings in the very high GRI range."
     },
     "above range" : {
       "comment" : "Accessibility: glucose range",
@@ -32043,6 +32154,9 @@
           }
         }
       }
+    },
+    "Activity Drop" : {
+
     },
     "Add" : {
       "comment" : "Add profile basal",
@@ -40514,6 +40628,12 @@
           }
         }
       }
+    },
+    "Advice" : {
+
+    },
+    "Advice describes what a pattern usually points to. Discuss any change with your care team, and change one setting at a time." : {
+
     },
     "AF" : {
       "localizations" : {
@@ -49514,6 +49634,15 @@
           }
         }
       }
+    },
+    "Analysis" : {
+      "comment" : "Title for the settings analysis"
+    },
+    "Analyze" : {
+
+    },
+    "Analyzing…" : {
+
     },
     "Animated Background" : {
       "extractionState" : "manual",
@@ -60172,6 +60301,12 @@
         }
       }
     },
+    "Basal (early morning)" : {
+
+    },
+    "Basal (night)" : {
+
+    },
     "Basal Insulin and Sensitivity ratio" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -68607,6 +68742,9 @@
         }
       }
     },
+    "Bolus Then Hypo" : {
+
+    },
     "Bolus/Basal %" : {
       "localizations" : {
         "bg" : {
@@ -71528,6 +71666,9 @@
         }
       }
     },
+    "Can't Check" : {
+
+    },
     "Can't find the default Nightscout Profile." : {
       "comment" : "Import ErrorImport Error",
       "extractionState" : "manual",
@@ -73244,6 +73385,16 @@
         }
       }
     },
+    "Carb entry, then a rise of more than %@ to above %@ within 2 h." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Carb entry, then a rise of more than %1$@ to above %2$@ within 2 h."
+          }
+        }
+      }
+    },
     "Carb ratio" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -73510,6 +73661,9 @@
           }
         }
       }
+    },
+    "Carb Ratio or meal timing" : {
+
     },
     "Carb ratio profile chart, 24 hours" : {
       "localizations" : {
@@ -77053,6 +77207,12 @@
         }
       }
     },
+    "CGM Coverage" : {
+
+    },
+    "CGM data covers only part of this time frame. Scenarios in the gaps are missed." : {
+
+    },
     "CGM Glucose Value" : {
       "localizations" : {
         "bg" : {
@@ -78915,6 +79075,9 @@
           }
         }
       }
+    },
+    "Change one setting at a time and wait a few days before the next change. Settings that affect everything else come first." : {
+
     },
     "Change Pod now. Insulin delivery will stop in %1$@ or when no more insulin remains." : {
       "comment" : "Format string for the action string on pod status page when pod expired. (1: service time remaining)",
@@ -96980,6 +97143,9 @@
         }
       }
     },
+    "Dawn Phenomenon" : {
+
+    },
     "Day" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -100170,6 +100336,9 @@
           }
         }
       }
+    },
+    "Default usually recommended" : {
+
     },
     "Default value: 0.5 This is another key OpenAPS safety cap, and specifies what share of the total insulin required can be delivered as SMB. Increase this experimental value slowly and with caution." : {
       "comment" : "SMB DeliveryRatio",
@@ -106421,6 +106590,9 @@
         }
       }
     },
+    "Delayed Meal Rise" : {
+
+    },
     "Delete" : {
       "localizations" : {
         "bg" : {
@@ -110012,6 +110184,9 @@
         }
       }
     },
+    "Detected Scenarios" : {
+
+    },
     "Detected sensor is invalid: %@" : {
       "comment" : "Detected sensor is invalid: %@",
       "extractionState" : "manual",
@@ -111606,6 +111781,9 @@
           }
         }
       }
+    },
+    "DIA %@ h" : {
+
     },
     "Diabetes Data as Calendar Event" : {
       "localizations" : {
@@ -119152,6 +119330,19 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "控制主畫面血糖圓點的外圈與標籤。"
+          }
+        }
+      }
+    },
+    "Drop of more than %@ within 1 h, during a raised temp target or a reduced-insulin override, or the hour after it. Temp targets and overrides set during a low or within 30 min after it are not counted." : {
+
+    },
+    "Dropped %@ in %lld min" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Dropped %1$@ in %2$lld min"
           }
         }
       }
@@ -134164,6 +134355,9 @@
         }
       }
     },
+    "Events" : {
+
+    },
     "Eventual glucose" : {
       "comment" : "A label displayed under the loop status icon",
       "localizations" : {
@@ -142550,6 +142744,9 @@
         }
       }
     },
+    "Few or no meals are logged, so meals are recognised from fast rises instead of carb entries." : {
+
+    },
     "Filter" : {
       "localizations" : {
         "bg" : {
@@ -148194,6 +148391,9 @@
         }
       }
     },
+    "Frequent" : {
+
+    },
     "From" : {
       "localizations" : {
         "bg" : {
@@ -150951,6 +151151,9 @@
         }
       }
     },
+    "Glucose above %@ for more than 3 h without carbs or an unannounced meal." : {
+
+    },
     "Glucose Alarms" : {
       "comment" : "The title of the glucose alarms screen.",
       "localizations" : {
@@ -151477,6 +151680,9 @@
           }
         }
       }
+    },
+    "Glucose below %@ between 00:00 and 06:00." : {
+
     },
     "Glucose Bobble" : {
       "localizations" : {
@@ -153583,6 +153789,12 @@
         }
       }
     },
+    "Glucose drops below range during the night, often hours after the last bolus." : {
+
+    },
+    "Glucose drops quickly during or after physical activity while insulin on board is still high." : {
+
+    },
     "Glucose Error" : {
       "localizations" : {
         "bg" : {
@@ -154236,6 +154448,9 @@
         }
       }
     },
+    "Glucose looks fine after a meal, then rises three to six hours later. Typical for high-fat or high-protein meals." : {
+
+    },
     "Glucose Notification visibility" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -154769,6 +154984,18 @@
         }
       }
     },
+    "Glucose Reading Font" : {
+
+    },
+    "Glucose rises fast like after a meal, but no carbs were logged, and goes above range. Covers meals left fully to UAM and meals with only a manual prebolus." : {
+
+    },
+    "Glucose rises in the early morning without any carbs, driven by hormones released before waking." : {
+
+    },
+    "Glucose rises sharply in the first two hours after a meal, even though carbs were entered and bolused." : {
+
+    },
     "Glucose Settings" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -155297,6 +155524,9 @@
           }
         }
       }
+    },
+    "Glucose stays high for hours and does not respond as expected to insulin. Can be settings, but also a failing infusion site or illness." : {
+
     },
     "Glucose Target" : {
       "extractionState" : "manual",
@@ -161434,6 +161664,9 @@
         }
       }
     },
+    "High confidence" : {
+
+    },
     "High Contrast Mode" : {
       "localizations" : {
         "bg" : {
@@ -162613,6 +162846,9 @@
           }
         }
       }
+    },
+    "Highs that don't respond to insulin and cluster near the end of a site's life point to the site rather than your settings." : {
+
     },
     "History" : {
       "comment" : "Header",
@@ -166328,6 +166564,12 @@
           }
         }
       }
+    },
+    "If glucose comes back to target within a few hours, bolus timing is the more likely cause. If it stays high, the carb ratio for that time of day is worth reviewing." : {
+
+    },
+    "If glucose rises before SMBs ramp up, the prebolus size or timing is the more likely cause. If SMBs stop while glucose keeps rising, look at Max SMB and UAM Basal Minutes and Max IOB." : {
+
     },
     "If Half Basal Exercise Target is %@ %@, a Temp Target of %@ %@ uses an Autosens Ratio of 1.09. A Temp Target of %@ %@ uses an Autosens Ratio of 1.33." : {
       "localizations" : {
@@ -170951,6 +171193,9 @@
         }
       }
     },
+    "In range 2 h after a meal, then above %@ 3–6 h after it." : {
+
+    },
     "In the next few steps, you’ll configure your algorithm settings for" : {
       "localizations" : {
         "bg" : {
@@ -171080,6 +171325,9 @@
           }
         }
       }
+    },
+    "In Your Data" : {
+
     },
     "Include IOB & COB in the calendar event data." : {
       "localizations" : {
@@ -172525,6 +172773,9 @@
           }
         }
       }
+    },
+    "Infusion site, then ISF" : {
+
     },
     "Initiating…" : {
       "comment" : "A label displayed when the pump is waiting to start bolusing.",
@@ -175185,6 +175436,9 @@
         }
       }
     },
+    "Insulin that starts with the rise arrives late for fast carbs. A small prebolus or announcing larger meals usually helps more than raising limits, especially if lows follow these meals." : {
+
+    },
     "Insulin Type" : {
       "localizations" : {
         "bg" : {
@@ -177721,6 +177975,9 @@
           }
         }
       }
+    },
+    "ISF or Carb Ratio" : {
+
     },
     "ISF/CR" : {
       "comment" : "Option for both ISF and CR",
@@ -188282,6 +188539,9 @@
     "Loop Age" : {
       "comment" : "Minutes since the last loop"
     },
+    "Looks for recurring patterns over a longer period. %@" : {
+
+    },
     "Loop at %@ failed." : {
       "localizations" : {
         "bg" : {
@@ -190662,6 +190922,26 @@
         }
       }
     },
+    "Low %@ %@ h after an unannounced meal" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Low %1$@ %2$@ h after an unannounced meal"
+          }
+        }
+      }
+    },
+    "Low %@ %@ h after bolus" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Low %1$@ %2$@ h after bolus"
+          }
+        }
+      }
+    },
     "Low and High Thresholds" : {
       "localizations" : {
         "bg" : {
@@ -190929,6 +191209,9 @@
           }
         }
       }
+    },
+    "Low confidence" : {
+
     },
     "Low Glucose" : {
       "localizations" : {
@@ -192775,6 +193058,16 @@
         }
       }
     },
+    "Lowest %@, %lld min below range" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Lowest %1$@, %2$lld min below range"
+          }
+        }
+      }
+    },
     "m" : {
       "comment" : "Abbreviation for Minutes\nabbreviation for minutes",
       "extractionState" : "stale",
@@ -193968,6 +194261,9 @@
     },
     "Manual basal %@" : {
       "comment" : "Accessibility: manual temp basal rate the user set on the pump"
+    },
+    "Manual bolus, or SMBs after an unannounced meal, then glucose below %@ within 4 h, with no carbs in between." : {
+
     },
     "manual entry" : {
       "comment" : "Accessibility: manually entered glucose",
@@ -197923,6 +198219,9 @@
           }
         }
       }
+    },
+    "Max IOB %@ U" : {
+
     },
     "Max IOB is 0 U" : {
       "localizations" : {
@@ -202003,6 +202302,16 @@
         }
       }
     },
+    "Mean %@ for %@ h" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Mean %1$@ for %2$@ h"
+          }
+        }
+      }
+    },
     "Med" : {
       "localizations" : {
         "bg" : {
@@ -202393,6 +202702,12 @@
           }
         }
       }
+    },
+    "Medium" : {
+      "comment" : "Live Activity glucose reading font size"
+    },
+    "Medium confidence" : {
+
     },
     "Medtronic and Dana Users Only" : {
       "localizations" : {
@@ -209413,6 +209728,9 @@
         }
       }
     },
+    "Needs logged carbs. %lld meals were logged in this time frame. See Unannounced Meal Rise instead." : {
+
+    },
     "Neither the carbs nor the bolus could be saved. Please try again." : {
       "comment" : "Alert body when both carbs and bolus failed",
       "localizations" : {
@@ -212168,6 +212486,9 @@
           }
         }
       }
+    },
+    "No CGM readings found in this time frame, so no scenarios could be detected." : {
+
     },
     "No confidence reminders are used." : {
       "comment" : "Description for BeepPreference.silent",
@@ -215070,6 +215391,9 @@
         }
       }
     },
+    "No scenarios found in this time frame." : {
+
+    },
     "No Sensor Detected" : {
       "comment" : "No Sensor Detected",
       "extractionState" : "manual",
@@ -215208,6 +215532,9 @@
         }
       }
     },
+    "No settings change" : {
+
+    },
     "No settings matching your search query" : {
       "localizations" : {
         "bg" : {
@@ -215337,6 +215664,9 @@
           }
         }
       }
+    },
+    "No settings stood out." : {
+
     },
     "No suggestion" : {
       "comment" : "Status Title",
@@ -215605,6 +215935,9 @@
           }
         }
       }
+    },
+    "No TDD history" : {
+
     },
     "No Temp Target Presets" : {
       "localizations" : {
@@ -217860,6 +218193,9 @@
         }
       }
     },
+    "Not Detected" : {
+
+    },
     "not dosing" : {
       "comment" : "Accessibility: loop status",
       "localizations" : {
@@ -218779,6 +219115,9 @@
           }
         }
       }
+    },
+    "Not used with Dynamic ISF %@." : {
+
     },
     "Note" : {
       "comment" : "Food Type / Meal Note",
@@ -223776,6 +224115,9 @@
         }
       }
     },
+    "Occasional" : {
+
+    },
     "Occlusion" : {
       "localizations" : {
         "bg" : {
@@ -223905,6 +224247,15 @@
           }
         }
       }
+    },
+    "Occurrences" : {
+
+    },
+    "Occurrences by time of day" : {
+
+    },
+    "Occurrences by time of day." : {
+
     },
     "of" : {
       "comment" : "Bolus progress view",
@@ -225614,6 +225965,9 @@
         }
       }
     },
+    "Only checked in Closed Loop." : {
+
+    },
     "Only shown for the Glucose Bobble style, which replaces Display Values, Ring Settings, and Font Settings:" : {
       "localizations" : {
         "bg" : {
@@ -225743,6 +226097,9 @@
           }
         }
       }
+    },
+    "Only some meals are logged, so carb-based scenarios have lower confidence." : {
+
     },
     "Oops, there was an issue!" : {
       "localizations" : {
@@ -229969,6 +230326,9 @@
           }
         }
       }
+    },
+    "Overnight Low" : {
+
     },
     "Override" : {
       "localizations" : {
@@ -234627,6 +234987,59 @@
         }
       }
     },
+    "Pattern" : {
+
+    },
+    "Peak %@ %lld h after meal" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Peak %1$@ %2$lld h after meal"
+          }
+        }
+      }
+    },
+    "Peak %@ after %lld g carbs" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Peak %1$@ after %2$lld g carbs"
+          }
+        }
+      }
+    },
+    "Peak %@, %@ U SMB in 2 h, no manual bolus" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Peak %1$@, %2$@ U SMB in 2 h, no manual bolus"
+          }
+        }
+      }
+    },
+    "Peak %@, bolus %@ U at the start of the rise" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Peak %1$@, bolus %2$@ U at the start of the rise"
+          }
+        }
+      }
+    },
+    "Peak %@, prebolus %@ U %lld min before the rise" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Peak %1$@, prebolus %2$@ U %3$lld min before the rise"
+          }
+        }
+      }
+    },
     "per" : {
       "comment" : "Accessibility: unit separator, as in grams per unit",
       "localizations" : {
@@ -234757,6 +235170,9 @@
           }
         }
       }
+    },
+    "Per Week" : {
+
     },
     "percent" : {
       "comment" : "Accessibility: spoken unit",
@@ -236466,6 +236882,9 @@
         }
       }
     },
+    "Persistent High" : {
+
+    },
     "Phone NFC required!" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -236735,6 +237154,9 @@
           }
         }
       }
+    },
+    "Pick a specific window, for example a single meal or night, to analyze individual events." : {
+
     },
     "Pick Treatment" : {
       "localizations" : {
@@ -239117,6 +239539,25 @@
           }
         }
       }
+    },
+    "Position %lld of %lld" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Position %1$lld of %2$lld"
+          }
+        }
+      }
+    },
+    "Post-Meal Spike" : {
+
+    },
+    "Prebolus size or SMB settings" : {
+
+    },
+    "Prebolus, then SMB and UAM limits" : {
+
     },
     "Prediction Type" : {
       "localizations" : {
@@ -243066,6 +243507,9 @@
           }
         }
       }
+    },
+    "Prototype" : {
+
     },
     "Pull down to force loop" : {
       "localizations" : {
@@ -248845,6 +249289,9 @@
         }
       }
     },
+    "Ratio %@" : {
+
+    },
     "raw: %lf" : {
       "localizations" : {
         "bg" : {
@@ -251735,6 +252182,9 @@
           }
         }
       }
+    },
+    "Reducing insulin some time before the activity, for example with a temp target, usually helps more than changing your profile." : {
+
     },
     "Release Notes" : {
       "localizations" : {
@@ -257243,6 +257693,22 @@
         }
       }
     },
+    "Rise of %@ before waking" : {
+
+    },
+    "Rise of more than %@ between 03:00 and 08:00 with no low that night. The window ends at the first carbs, bolus or unannounced meal." : {
+
+    },
+    "Rise of more than %@ within 30 min with no carbs logged, then above %@ within 2 h. A manual bolus up to 1 h before counts as a prebolus." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Rise of more than %1$@ within 30 min with no carbs logged, then above %2$@ within 2 h. A manual bolus up to 1 h before counts as a prebolus."
+          }
+        }
+      }
+    },
     "rising" : {
       "comment" : "Accessibility: glucose trend",
       "localizations" : {
@@ -257765,6 +258231,9 @@
           }
         }
       }
+    },
+    "Rule %@" : {
+
     },
     "Run now" : {
       "extractionState" : "manual",
@@ -260165,6 +260634,12 @@
           }
         }
       }
+    },
+    "Scenarios" : {
+
+    },
+    "Scenarios Found" : {
+
     },
     "Schedule " : {
       "extractionState" : "manual",
@@ -268563,6 +269038,12 @@
         }
       }
     },
+    "Settings Checks" : {
+
+    },
+    "Settings checks use your current settings, and scenarios are detected in your stored glucose, carb and insulin data. The advice is general wording per scenario, not medical advice; always talk to your care team before changing settings." : {
+
+    },
     "Settings imported" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -272398,6 +272879,16 @@
         }
       }
     },
+    "Showing the %lld most recent of %lld events." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Showing the %1$lld most recent of %2$lld events."
+          }
+        }
+      }
+    },
     "Shows an insulin dose, which can be a small automated dose (super-micro-bolus), a manually entered dose, or one given externally (e.g., a pen shot)." : {
       "localizations" : {
         "bg" : {
@@ -276212,6 +276703,9 @@
           }
         }
       }
+    },
+    "SMB and UAM limits, or announcing meals" : {
+
     },
     "SMB Delivery Ratio" : {
       "comment" : "SMB Delivery Ratio",
@@ -280154,6 +280648,9 @@
         }
       }
     },
+    "Sorted by how often they occur. Tap a scenario to see the advice." : {
+
+    },
     "Sound off" : {
       "localizations" : {
         "bg" : {
@@ -282526,6 +283023,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "啟動此覆蓋將改變您的設定檔和/或您在整個選定期間用於循環的目標血糖。點擊「開始設定檔」將啟動您的新設定檔或編輯您目前的活動設定檔。"
+          }
+        }
+      }
+    },
+    "Starts around %@ on %lld%% of nights" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Starts around %1$@ on %2$lld%% of nights"
           }
         }
       }
@@ -293167,6 +293674,9 @@
         }
       }
     },
+    "Temp target before activity" : {
+
+    },
     "Temp Target Presets" : {
       "localizations" : {
         "bg" : {
@@ -297263,6 +297773,9 @@
           }
         }
       }
+    },
+    "The end of the time frame must be after its start." : {
+
     },
     "The external bolus cannot be larger than 3 x the pump setting max bolus (%@)." : {
       "localizations" : {
@@ -308707,6 +309220,9 @@
         }
       }
     },
+    "This only applies when there was no late bolus or treated low before the drop. Otherwise the evening insulin is the more likely cause." : {
+
+    },
     "This override preset is currently running. Deleting will stop it." : {
       "localizations" : {
         "bg" : {
@@ -308836,6 +309352,36 @@
           }
         }
       }
+    },
+    "This pattern often indicates an absorption problem with the infusion site. If the site is fine, it can point to an ISF that is too weak." : {
+
+    },
+    "This pattern usually indicates that basal during the night is too high, starting some time before the drop." : {
+
+    },
+    "This pattern usually indicates that basal in the early morning is too low, starting some time before the rise." : {
+
+    },
+    "This pattern usually indicates that fat and protein from larger meals are not covered by the meal bolus." : {
+
+    },
+    "This pattern usually indicates that SMBs alone cannot keep up with these meals, either because the SMB and UAM limits are tight or because insulin only starts once glucose is already rising." : {
+
+    },
+    "This pattern usually indicates that the carb ratio for this meal is too weak, or that the bolus is given too close to the meal." : {
+
+    },
+    "This pattern usually indicates that the manual prebolus is too small or given too late for these meals, or that the SMB and UAM limits keep Trio from covering the rest of the rise." : {
+
+    },
+    "This pattern usually indicates that there is too much insulin on board when the activity starts." : {
+
+    },
+    "This pattern usually indicates that too much insulin is given for meals that are not announced: a manual prebolus that is too large, or SMBs that keep going after the meal is covered." : {
+
+    },
+    "This pattern usually indicates that too much insulin is given for the situation: a too-strong ISF if the lows follow corrections, a too-strong carb ratio if they follow meals." : {
+
     },
     "This peak informs the system when to expect the most potent glucose-lowering effect, helping it predict glucose trends more accurately." : {
       "localizations" : {
@@ -311987,6 +312533,9 @@
           }
         }
       }
+    },
+    "Time Frame" : {
+
     },
     "Time in Normoglycemia (TING)" : {
       "extractionState" : "stale",
@@ -330077,6 +330626,9 @@
         }
       }
     },
+    "Unannounced Meal Rise" : {
+
+    },
     "Unavailable" : {
       "localizations" : {
         "bg" : {
@@ -337486,6 +338038,15 @@
         }
       }
     },
+    "Usually better to wait" : {
+
+    },
+    "Usually points to a decrease" : {
+
+    },
+    "Usually points to an increase" : {
+
+    },
     "Valid for footer" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -338012,6 +338573,9 @@
           }
         }
       }
+    },
+    "Very Frequent" : {
+
     },
     "Very High (>%@)" : {
       "localizations" : {
@@ -343137,6 +343701,9 @@
         }
       }
     },
+    "What This Usually Means" : {
+
+    },
     "What's Changed At A Glance" : {
       "comment" : "Heading above the release note highlights",
       "localizations" : {
@@ -346419,6 +346986,9 @@
     "When your CGM reports a state where it cannot give a usable reading, such as a sensor error or warmup, Trio uploads that state to Nightscout as a note. Supported for Dexcom G6 and G7." : {
 
     },
+    "Whether carbs were still on board when the low happened helps tell the two apart." : {
+
+    },
     "which is below your Threshold (" : {
       "comment" : "Bolus pop-up / Alert string. Make translations concise!",
       "extractionState" : "manual",
@@ -348009,6 +348579,12 @@
           }
         }
       }
+    },
+    "Worth considering a change" : {
+
+    },
+    "Worth reviewing" : {
+
     },
     "𝒳 = Max SMB Basal Minutes" : {
       "localizations" : {

@@ -1309,6 +1309,19 @@
 		CA0924000000000000000004 /* GRIView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0924000000000000000003 /* GRIView.swift */; };
 		CA0924000000000000000006 /* GRICalculatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0924000000000000000005 /* GRICalculatorTests.swift */; };
 		FF42480CF46A31D00C817D8C /* WatchLogEntry.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5D79872B74ADDBDD11682D0 /* WatchLogEntry.swift */; };
+		5A0A11000000000000000201 /* SettingsAnalysisModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0A11000000000000000101 /* SettingsAnalysisModels.swift */; };
+		5A0A11000000000000000202 /* SettingsAnalysisEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0A11000000000000000102 /* SettingsAnalysisEngine.swift */; };
+		5A0A11000000000000000203 /* SettingsAnalysisView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0A11000000000000000103 /* SettingsAnalysisView.swift */; };
+		5A0A11000000000000000204 /* SettingsAnalysisResultsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0A11000000000000000104 /* SettingsAnalysisResultsView.swift */; };
+		5A0A11000000000000000205 /* SettingsAnalysisInfoViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0A11000000000000000105 /* SettingsAnalysisInfoViews.swift */; };
+		5A0A11000000000000000206 /* SettingsAnalysisCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0A11000000000000000106 /* SettingsAnalysisCatalog.swift */; };
+		5A0A11000000000000000207 /* SettingsAnalysisSettingsChecks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0A11000000000000000107 /* SettingsAnalysisSettingsChecks.swift */; };
+		5A0A11000000000000000208 /* SettingsAnalysisSnapshotProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0A11000000000000000108 /* SettingsAnalysisSnapshotProvider.swift */; };
+		5A0A11000000000000000209 /* SettingsAnalysisChecksViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0A11000000000000000109 /* SettingsAnalysisChecksViews.swift */; };
+		5A0A11000000000000000211 /* SettingsAnalysisHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0A11000000000000000111 /* SettingsAnalysisHistory.swift */; };
+		5A0A11000000000000000212 /* SettingsAnalysisDetectors.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0A11000000000000000112 /* SettingsAnalysisDetectors.swift */; };
+		5A0A11000000000000000213 /* SettingsAnalysisDetectorsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0A11000000000000000113 /* SettingsAnalysisDetectorsTests.swift */; };
+		5A0A11000000000000000210 /* SettingsAnalysisChecksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0A11000000000000000110 /* SettingsAnalysisChecksTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -2616,6 +2629,19 @@
 		CA0924000000000000000001 /* GRICalculator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GRICalculator.swift; sourceTree = "<group>"; };
 		CA0924000000000000000003 /* GRIView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GRIView.swift; sourceTree = "<group>"; };
 		CA0924000000000000000005 /* GRICalculatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GRICalculatorTests.swift; sourceTree = "<group>"; };
+		5A0A11000000000000000101 /* SettingsAnalysisModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsAnalysisModels.swift; sourceTree = "<group>"; };
+		5A0A11000000000000000102 /* SettingsAnalysisEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsAnalysisEngine.swift; sourceTree = "<group>"; };
+		5A0A11000000000000000103 /* SettingsAnalysisView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsAnalysisView.swift; sourceTree = "<group>"; };
+		5A0A11000000000000000104 /* SettingsAnalysisResultsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsAnalysisResultsView.swift; sourceTree = "<group>"; };
+		5A0A11000000000000000105 /* SettingsAnalysisInfoViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsAnalysisInfoViews.swift; sourceTree = "<group>"; };
+		5A0A11000000000000000106 /* SettingsAnalysisCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsAnalysisCatalog.swift; sourceTree = "<group>"; };
+		5A0A11000000000000000107 /* SettingsAnalysisSettingsChecks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsAnalysisSettingsChecks.swift; sourceTree = "<group>"; };
+		5A0A11000000000000000108 /* SettingsAnalysisSnapshotProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsAnalysisSnapshotProvider.swift; sourceTree = "<group>"; };
+		5A0A11000000000000000109 /* SettingsAnalysisChecksViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsAnalysisChecksViews.swift; sourceTree = "<group>"; };
+		5A0A11000000000000000111 /* SettingsAnalysisHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsAnalysisHistory.swift; sourceTree = "<group>"; };
+		5A0A11000000000000000112 /* SettingsAnalysisDetectors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsAnalysisDetectors.swift; sourceTree = "<group>"; };
+		5A0A11000000000000000113 /* SettingsAnalysisDetectorsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsAnalysisDetectorsTests.swift; sourceTree = "<group>"; };
+		5A0A11000000000000000110 /* SettingsAnalysisChecksTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsAnalysisChecksTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -3976,6 +4002,8 @@
 				A5D6B6D83F32CE8BBDDB4E5B /* Logging */,
 				70C3B7105DC451594DF96299 /* ReportProblemTests.swift */,
 				12ECFA954DA8F662969E3223 /* ReportClientTests.swift */,
+				5A0A11000000000000000110 /* SettingsAnalysisChecksTests.swift */,
+				5A0A11000000000000000113 /* SettingsAnalysisDetectorsTests.swift */,
 			);
 			path = TrioTests;
 			sourceTree = "<group>";
@@ -4332,6 +4360,17 @@
 		5A0A11000000000000000001 /* SettingsAnalysis */ = {
 			isa = PBXGroup;
 			children = (
+				5A0A11000000000000000101 /* SettingsAnalysisModels.swift */,
+				5A0A11000000000000000102 /* SettingsAnalysisEngine.swift */,
+				5A0A11000000000000000103 /* SettingsAnalysisView.swift */,
+				5A0A11000000000000000104 /* SettingsAnalysisResultsView.swift */,
+				5A0A11000000000000000105 /* SettingsAnalysisInfoViews.swift */,
+				5A0A11000000000000000106 /* SettingsAnalysisCatalog.swift */,
+				5A0A11000000000000000107 /* SettingsAnalysisSettingsChecks.swift */,
+				5A0A11000000000000000108 /* SettingsAnalysisSnapshotProvider.swift */,
+				5A0A11000000000000000109 /* SettingsAnalysisChecksViews.swift */,
+				5A0A11000000000000000111 /* SettingsAnalysisHistory.swift */,
+				5A0A11000000000000000112 /* SettingsAnalysisDetectors.swift */,
 			);
 			path = SettingsAnalysis;
 			sourceTree = "<group>";
@@ -7077,6 +7116,17 @@
 				AC05A906087DD32A509439F2 /* SendReportView.swift in Sources */,
 				32DC31248CF9E5D252CB85DF /* AppAttestClient.swift in Sources */,
 				C25C56F3172AC94B9048CCED /* SentReports.swift in Sources */,
+				5A0A11000000000000000201 /* SettingsAnalysisModels.swift in Sources */,
+				5A0A11000000000000000202 /* SettingsAnalysisEngine.swift in Sources */,
+				5A0A11000000000000000203 /* SettingsAnalysisView.swift in Sources */,
+				5A0A11000000000000000204 /* SettingsAnalysisResultsView.swift in Sources */,
+				5A0A11000000000000000205 /* SettingsAnalysisInfoViews.swift in Sources */,
+				5A0A11000000000000000206 /* SettingsAnalysisCatalog.swift in Sources */,
+				5A0A11000000000000000207 /* SettingsAnalysisSettingsChecks.swift in Sources */,
+				5A0A11000000000000000208 /* SettingsAnalysisSnapshotProvider.swift in Sources */,
+				5A0A11000000000000000209 /* SettingsAnalysisChecksViews.swift in Sources */,
+				5A0A11000000000000000211 /* SettingsAnalysisHistory.swift in Sources */,
+				5A0A11000000000000000212 /* SettingsAnalysisDetectors.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -7227,6 +7277,8 @@
 				4C0A9E5D31B7F26E8D1A0C42 /* LoggingLongRunStressTests.swift in Sources */,
 				99506C3B9CC23E2F925009D3 /* ReportProblemTests.swift in Sources */,
 				B52DBBF355407A732FDCE1DE /* ReportClientTests.swift in Sources */,
+				5A0A11000000000000000210 /* SettingsAnalysisChecksTests.swift in Sources */,
+				5A0A11000000000000000213 /* SettingsAnalysisDetectorsTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
