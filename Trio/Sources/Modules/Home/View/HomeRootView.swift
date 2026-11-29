@@ -147,8 +147,8 @@ extension Home {
 
         private var currentBasalRateLabel: String? {
             guard let rate = state.tempBasals.last?.tempBasal?.rate else { return nil }
-            let value = Formatter.decimalFormatterWithTwoFractionDigits.string(from: rate) ?? "\(rate)"
-            return value + String(localized: " U/hr", comment: "Unit per hour with space")
+            // dev #1730: the shared insulin format
+            return rate.formatted(.insulin) + String(localized: " U/hr", comment: "Unit per hour with space")
         }
 
         @ViewBuilder private var chartInfoButton: some View {
