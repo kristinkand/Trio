@@ -1440,38 +1440,33 @@ extension UntetheredWatchManager: PumpManagerDelegate {
         let bolusFinalized = zip(events, identifiers).contains { event, id in
             event.type == .bolus && event.dose?.isMutable == false && wasMutable.contains(id)
         }
-        if replacePendingEvents {
-            let asserted = Set(identifiers)
-            let dropped = store.data.mutablePumpEventIDs.subtracting(asserted)
-            store.update {
-                $0.removePumpEvents(dropped)
-                $0.mutablePumpEventIDs = []
+        // one save for all of them: the pod's session waits for this completion with its connection open, and each
+        // save writes the full session state
+        store.update { saved in
+            if replacePendingEvents {
+                let dropped = saved.mutablePumpEventIDs.subtracting(identifiers)
+                saved.removePumpEvents(dropped)
+                saved.mutablePumpEventIDs = []
+                for id in dropped {
+                    saved.keep(
+                        UntetheredRecord(key: UntetheredRecord.pumpEventKey(id), date: Date(), kind: .pumpEventDropped(id)),
+                        epoch: epoch
+                    )
+                }
             }
-            for id in dropped {
-                store.record(
-                    UntetheredRecord(key: UntetheredRecord.pumpEventKey(id), date: Date(), kind: .pumpEventDropped(id)),
-                    epoch: epoch
-                )
-            }
-        }
-        store.update { data in
-            for (event, id) in zip(events, identifiers) where event.dose?.isMutable == true {
-                data.mutablePumpEventIDs.insert(id)
-            }
-        }
-        for (event, identifier) in zip(events, identifiers) {
-            store.update {
-                $0.upsertPumpEvent(
+            for (event, identifier) in zip(events, identifiers) {
+                if event.dose?.isMutable == true { saved.mutablePumpEventIDs.insert(identifier) }
+                saved.upsertPumpEvent(
                     id: identifier,
                     history: UntetheredAlgorithm.historyEvents(event, id: identifier, bolusIncrement: increment),
                     tdd: UntetheredAlgorithm.tddEvent(event, id: identifier, bolusIncrement: increment)
                 )
-            }
-            if let raw = try? PropertyListSerialization.data(fromPropertyList: event.rawValue, format: .binary, options: 0) {
-                store.record(
-                    UntetheredRecord(key: UntetheredRecord.pumpEventKey(identifier), date: event.date, kind: .pumpEvent(raw)),
-                    epoch: epoch
-                )
+                if let raw = try? PropertyListSerialization.data(fromPropertyList: event.rawValue, format: .binary, options: 0) {
+                    saved.keep(
+                        UntetheredRecord(key: UntetheredRecord.pumpEventKey(identifier), date: event.date, kind: .pumpEvent(raw)),
+                        epoch: epoch
+                    )
+                }
             }
         }
         refresh()
