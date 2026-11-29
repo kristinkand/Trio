@@ -15,12 +15,10 @@ struct TrioMainWatchView: View {
     @State private var showWatchModeSheet = false
     @State private var showingSnoozeOptions = false
 
-    // Pages in order: bubble, chart (with the alarm bell), alarm snooze, devices (pump and sensor lifetime),
-    // untethered mode's status page (start, hand back, history, the log), the watch's own G7 reader (its switch), and
-    // last, while it loops, the watch's own loop status. Snooze before devices: asked for by the second tester
-    // (28 November), the alarms are reached more often.
-    private let snoozePage = 2
-    private let devicesPage = 3
+    // Pages in order: bubble, chart (with the alarm bell, which replaces the alarm page: 29 November), devices (pump
+    // and sensor lifetime), untethered mode's status page (start, hand back, history, the log), the watch's own G7
+    // reader (its switch), and last, while it loops, the watch's own loop status.
+    private let devicesPage = 2
     /// Untethered mode off on the phone: no status page, but a session still running keeps it.
     private var showsUntethered: Bool { state.untetheredMode || untethered.isActive }
     private var statusPage: Int { devicesPage + 1 }
@@ -214,11 +212,7 @@ struct TrioMainWatchView: View {
                 )
                 .tag(1)
 
-                // Page 3: alarm snooze (nightscout/Trio#1576, t1dude)
-                AlarmSnoozeView(state: state)
-                    .tag(snoozePage)
-
-                // Page 4: pump and sensor lifetime (EJM0/Trio's Devices page, Elias Maurer)
+                // Page 3: pump and sensor lifetime (EJM0/Trio's Devices page, Elias Maurer)
                 PeripheralsView(
                     state: state,
                     isWatchStateDated: isWatchStateDated || isSessionUnreachable,
