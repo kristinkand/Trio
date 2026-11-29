@@ -1396,12 +1396,14 @@ struct WatchModeSheet: View {
         }
     }
 
+    private static let crownDone = 0.5
+
     private func crown(prompt: String, run: @escaping () -> Void) -> some View {
         VStack(spacing: 4) {
             ZStack {
                 Circle().stroke(Color.gray.opacity(0.3), lineWidth: 6)
                 Circle()
-                    .trim(from: 0, to: turn)
+                    .trim(from: 0, to: min(1, turn / Self.crownDone))
                     .stroke(Color.untethered, style: StrokeStyle(lineWidth: 6, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 Image(systemName: manager.isActive ? "iphone" : "applewatch")
@@ -1410,7 +1412,8 @@ struct WatchModeSheet: View {
             .frame(width: 56, height: 56)
             .focusable(true)
             .focused($crownFocused)
-            // .high: about half the turning of .medium, which still took two full turns (29 November)
+            // .high: about half the turning of .medium, which still took two full turns (29 November); done at
+            // half the range, so about half a turn
             .digitalCrownRotation(
                 $turn,
                 from: 0,
@@ -1421,7 +1424,7 @@ struct WatchModeSheet: View {
                 isHapticFeedbackEnabled: true
             )
             .onChange(of: turn) { _, value in
-                guard value >= 1, !confirmed else { return }
+                guard value >= Self.crownDone, !confirmed else { return }
                 confirmed = true
                 WKInterfaceDevice.current().play(.success)
                 let starting = phase == .idle
