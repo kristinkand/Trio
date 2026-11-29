@@ -1913,10 +1913,24 @@ import WatchKit
 
     func savePumpState() {
         guard let pump = pumpManager else { return }
+        // A pod command reports many state changes in a row, and a save writes the full session state. A report
+        // that finds the state as it is saved writes nothing.
+        if isPumpStateSaved(pump) { return }
         store.update {
             $0.pumpRawValue = Self.plist(["managerIdentifier": pump.pluginIdentifier, "state": pump.rawState])
             if let local = Self.plist(pump.localState) { $0.localStates[pump.pluginIdentifier] = local }
         }
+    }
+
+    /// The pump's state is in the store as it is now, and the store's last write went through.
+    private func isPumpStateSaved(_ pump: PumpManager & ExclusiveDeviceControl) -> Bool {
+        func isSaved(_ value: [String: Any]?, as data: Data?) -> Bool {
+            guard let value else { return true }
+            return Self.dictionary(data).map { NSDictionary(dictionary: $0).isEqual(to: value) } ?? false
+        }
+        return !store.lastWriteFailed
+            && isSaved(["managerIdentifier": pump.pluginIdentifier, "state": pump.rawState], as: store.data.pumpRawValue)
+            && isSaved(pump.localState, as: store.data.localStates[pump.pluginIdentifier])
     }
 
     func saveCGMState() {
