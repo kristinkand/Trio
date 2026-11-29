@@ -57,6 +57,14 @@ struct GlucoseTrendView: View {
         {
             return label
         }
+        // a red ring: the loop's age, so the colour reads as the loop's, not the reading's (29 November: red with a
+        // reading 1 minute old); the symbol in the bubble already says where the reading came from
+        if !isWatchStateDated, let loop = loopMinutes, loop > 10 {
+            return String(
+                localized: "Last loop \(loop) min",
+                comment: "Shown under the glucose while the ring is red: minutes since the last loop"
+            )
+        }
         // the watch's reader's own reading, shown while the phone's is older
         if state.newestReadingIsOwn, !state.currentGlucoseIsWatchOwn, let last = state.glucoseValues.last {
             let minutes = max(0, Int(Date().timeIntervalSince(last.date) / 60))
@@ -71,6 +79,11 @@ struct GlucoseTrendView: View {
     }
 
     private var effectiveRotation: Double { rotationDegrees }
+
+    /// Minutes since the last loop, as the ring's colour takes them from `lastLoopTime` ("X min").
+    private var loopMinutes: Int? {
+        state.lastLoopTime.flatMap { $0.split(separator: " ").first.flatMap { Int($0) } }
+    }
 
     /// Determines the status color based on the time elapsed since the last loop
     /// - Parameter timeString: The time string representing minutes since last loop (format: "X min")
