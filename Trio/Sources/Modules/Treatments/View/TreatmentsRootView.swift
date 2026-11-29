@@ -372,10 +372,7 @@ extension Treatments {
                     state.amount = state.insulinCalculated
                 } label: {
                     HStack {
-                        Text(
-                            formatter
-                                .string(from: Double(state.insulinCalculated) as NSNumber) ?? ""
-                        )
+                        Text(state.insulinCalculated.formatted(.insulin))
 
                         Text(
                             String(
@@ -390,7 +387,7 @@ extension Treatments {
                 .buttonStyle(.bordered).padding(.trailing, -10)
                 .accessibilityLabel(Text(
                     "Use recommended bolus, "
-                        + (formatter.string(from: Double(state.insulinCalculated) as NSNumber) ?? "")
+                        + state.insulinCalculated.formatted(.insulin)
                         + " " + String(localized: "units", comment: "Insulin units, spoken")
                 ))
                 .accessibilityHint(Text("Copies the recommended amount into the bolus field"))
