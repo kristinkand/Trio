@@ -1069,17 +1069,42 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
         }
 
         do {
+            let new = try await readingsNightscoutLacks(glucose, nightscout: nightscout)
+
             // Upload in Batches of 100
-            for chunk in glucose.chunks(ofCount: 100) {
+            for chunk in new.chunks(ofCount: 100) {
                 try await nightscout.uploadGlucose(Array(chunk))
             }
 
             // If successful, update the isUploadedToNS property of the GlucoseStored objects
             await updateGlucoseAsUploaded(glucose)
 
-            info(.nightscout, "Uploaded \(glucose.count) glucose values")
+            info(.nightscout, "Uploaded \(new.count) glucose values" + (new.count < glucose.count ?
+                    ", \(glucose.count - new.count) already in Nightscout from the watch" : ""))
         } catch {
             warning(.nightscout, "Upload of \(glucose.count) glucose values failed", error: error)
+        }
+    }
+
+    /// While the watch uploads to Nightscout in watch mode (Upload to Nightscout From the Watch), the readings
+    /// Nightscout doesn't have yet: the watch uploads its readings while the iPhone is away, and the iPhone's own
+    /// backfill from the sensor when it is back can come before the session's records, with timestamps a few seconds
+    /// apart; Nightscout would keep both. Without that setting, all of them, without asking Nightscout.
+    private func readingsNightscoutLacks(_ glucose: [BloodGlucose], nightscout: NightscoutAPI) async throws -> [BloodGlucose] {
+        guard settingsManager.settings.nightscoutUploadWatch, let oldest = glucose.map(\.dateString).min() else { return glucose }
+        let existing = try await nightscout.fetchLastGlucose(sinceDate: oldest.addingTimeInterval(-Self.sameReading))
+            .map(\.dateString)
+        return Self.readings(glucose, notIn: existing)
+    }
+
+    /// Nightscout has the reading when it has one this close: the watch's copy of a reading carries a timestamp a few
+    /// seconds apart from the phone's, and readings are 5 minutes apart.
+    static let sameReading: TimeInterval = 150
+
+    /// The readings with no entry in `existing` within `sameReading`.
+    static func readings(_ glucose: [BloodGlucose], notIn existing: [Date]) -> [BloodGlucose] {
+        glucose.filter { reading in
+            !existing.contains { abs($0.timeIntervalSince(reading.dateString)) < sameReading }
         }
     }
 
