@@ -93,6 +93,13 @@ extension UntetheredWatchData {
         if let tdd { tddPumpHistory.append(tdd) }
     }
 
+    /// Keeps a new version for the phone and in the checksums.
+    mutating func keep(_ record: UntetheredRecord, epoch: Int) {
+        pending[epoch, default: [:]][record.key] = record
+        entries[epoch, default: [:]][record.key] = record.syncEntry
+        unsent.insert(record.id)
+    }
+
     mutating func removePumpEvents(_ ids: Set<String>) {
         let rows = ids.union(ids.map(UntetheredAlgorithm.rateID))
         pumpHistory.removeAll { rows.contains($0.id) }
@@ -220,11 +227,7 @@ final class UntetheredStore {
 
     /// Keeps a new version for the phone and in the checksums.
     func record(_ record: UntetheredRecord, epoch: Int) {
-        update {
-            $0.pending[epoch, default: [:]][record.key] = record
-            $0.entries[epoch, default: [:]][record.key] = record.syncEntry
-            $0.unsent.insert(record.id)
-        }
+        update { $0.keep(record, epoch: epoch) }
     }
 
     /// Drops what is older than a day from the algorithm's inputs.
