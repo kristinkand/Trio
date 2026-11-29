@@ -99,12 +99,46 @@ final class BaseBoostActivityMonitor: BoostActivityMonitor, Injectable {
         refreshLock.lock()
         let previous = refreshChain
         let task = Task { [weak self] in
-            await previous?.value
+            // a refresh stuck on HealthKit must not hold up every later one
+            if let previous, !(await Self.wait(atMost: Self.refreshWaitLimit, for: previous)) {
+                warning(.healthKit, "BoostActivityMonitor: the previous refresh still waits on HealthKit, going on without it")
+            }
             await self?.performRefresh()
         }
         refreshChain = task
         refreshLock.unlock()
-        await task.value
+        // The loop awaits this. A HealthKit query that never called back held a loop for 19 min until Trio was
+        // force-quit (2026-11-29 10:17): after the limit the loop goes on with the last snapshot, whose 30-minute
+        // staleness guard covers a longer gap.
+        if !(await Self.wait(atMost: Self.refreshWaitLimit, for: task)) {
+            warning(.healthKit, "BoostActivityMonitor: the refresh still waits on HealthKit after 20 s, the loop goes on")
+        }
+    }
+
+    private static let refreshWaitLimit: TimeInterval = 20
+
+    /// True when `task` finished within `seconds`, false when the time ran out first (the task keeps running).
+    private static func wait(atMost seconds: TimeInterval, for task: Task<Void, Never>) async -> Bool {
+        let once = Once()
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            Task { await task.value; if once.claim() { continuation.resume(returning: true) } }
+            Task {
+                try? await Task.sleep(for: .seconds(seconds))
+                if once.claim() { continuation.resume(returning: false) }
+            }
+        }
+    }
+
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var claimed = false
+        func claim() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !claimed else { return false }
+            claimed = true
+            return true
+        }
     }
 
     private func performRefresh() async {
