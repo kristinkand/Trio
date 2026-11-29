@@ -535,10 +535,18 @@ struct UntetheredHistoryView: View {
             .sorted { ($0.actualDate ?? $0.createdAt) > ($1.actualDate ?? $1.createdAt) }
         if entries.isEmpty { Text("No carbs").foregroundStyle(.secondary) }
         ForEach(entries, id: \.self) { entry in
-            row(
+            let shown = row(
                 entry.actualDate ?? entry.createdAt,
                 Text("\(entry.carbs.formatted(.number.precision(.fractionLength(0)))) g").foregroundStyle(.orange)
             )
+            // an entry with fat or protein is edited on the phone: its carb equivalents go with it
+            Group {
+                if manager.isActive, let id = entry.id, entry.fpuID == nil {
+                    NavigationLink { CarbEditView(manager: manager, id: id, entry: entry) } label: { shown }
+                } else {
+                    shown
+                }
+            }
             .swipeActions {
                 if let id = entry.id {
                     Button("Delete", role: .destructive) { manager.deleteCarbs(id: id) }
@@ -1073,6 +1081,74 @@ struct UntetheredGlanceView: View {
 
     private func number(_ value: Decimal, places: Int) -> String {
         NSDecimalNumber(decimal: value).doubleValue.formatted(.number.precision(.fractionLength(0 ... places)))
+    }
+}
+
+/// A carb entry's grams (crown or − / +) and time (± 5 min), changed on the watch: the phone replaces its entry.
+struct CarbEditView: View {
+    let manager: UntetheredWatchManager
+    let id: String
+    let entry: CarbsEntry
+    @Environment(\.dismiss) private var dismiss
+    @State private var grams: Double = 0
+    @State private var date = Date()
+
+    private var maxCarbs: Double { NSDecimalNumber(decimal: manager.data.grant?.maxCarbs ?? 250).doubleValue }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack {
+                Button { grams = max(1, grams - 1) } label: { Image(systemName: "minus") }
+                    .buttonStyle(.bordered)
+                    .frame(width: 40)
+                Text("\(Int(grams)) g")
+                    .font(.system(size: 34, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.orange)
+                    .minimumScaleFactor(0.6)
+                    .frame(maxWidth: .infinity)
+                    .focusable(true)
+                    .digitalCrownRotation(
+                        $grams,
+                        from: 1,
+                        through: maxCarbs,
+                        by: 1,
+                        sensitivity: .medium,
+                        isContinuous: false,
+                        isHapticFeedbackEnabled: true
+                    )
+                Button { grams = min(maxCarbs, grams + 1) } label: { Image(systemName: "plus") }
+                    .buttonStyle(.bordered)
+                    .frame(width: 40)
+            }
+            HStack {
+                Button { date = date.addingTimeInterval(-5 * 60) } label: { Image(systemName: "minus") }
+                    .buttonStyle(.bordered)
+                    .frame(width: 40)
+                Text(date, style: .time)
+                    .monospacedDigit()
+                    .frame(maxWidth: .infinity)
+                Button { date = min(Date().addingTimeInterval(60 * 60), date.addingTimeInterval(5 * 60)) } label: {
+                    Image(systemName: "plus")
+                }
+                .buttonStyle(.bordered)
+                .frame(width: 40)
+            }
+            Button {
+                manager.editCarbs(id: id, grams: Int(grams), at: date)
+                WKInterfaceDevice.current().play(.success)
+                dismiss()
+            } label: {
+                Text("Save").frame(maxWidth: .infinity)
+            }
+            .tint(.orange)
+            .disabled(Int(grams) == NSDecimalNumber(decimal: entry.carbs).intValue && date == (entry.actualDate ?? entry.createdAt))
+        }
+        .navigationTitle("Edit Carbs")
+        .onAppear {
+            grams = min(max(1, NSDecimalNumber(decimal: entry.carbs).doubleValue.rounded()), maxCarbs)
+            date = entry.actualDate ?? entry.createdAt
+        }
     }
 }
 
