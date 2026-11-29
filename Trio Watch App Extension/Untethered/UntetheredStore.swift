@@ -201,13 +201,18 @@ final class UntetheredStore {
         return load()
     }
 
+    /// The last write that was tried did not go through.
+    private(set) var lastWriteFailed = false
+
     @discardableResult func update<T>(_ change: (inout UntetheredWatchData) -> T) -> T {
         let result = change(&data)
         // locked: the change stays in memory only; the saved state, once read, is what counts
         guard !isLocked else { return result }
         do {
             try JSONEncoder().encode(data).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            lastWriteFailed = false
         } catch {
+            lastWriteFailed = true
             Task { await WatchLogger.shared.log("⌚️ Untethered: saving failed: \(error)", force: true) }
         }
         return result
