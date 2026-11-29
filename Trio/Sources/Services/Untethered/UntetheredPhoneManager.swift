@@ -1634,6 +1634,12 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         linkedOverrideID: String?,
         leaseLength: TimeInterval = UntetheredPhoneManager.leaseLength
     ) async throws -> UntetheredGrant {
+        // a loop running now changes what the grant carries: its determination, the last loop and the pump history.
+        // A start at 12:47 (29 November) packed the 12:42 loop while the 12:47 one ran, so the watch showed a loop
+        // 9 min old and its first loop missed that loop's SMB until its own history caught up.
+        for _ in 0 ..< 60 where apsManager.isLooping.value {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
         guard let pump = apsManager.pumpManager as? ExclusiveDeviceControl,
               let cgm = fetchGlucoseManager.cgmManager as? DeviceConfigurationSharing
         else { throw UntetheredError.unavailable(String(localized: "The pump or CGM can't be handed to the watch.")) }
