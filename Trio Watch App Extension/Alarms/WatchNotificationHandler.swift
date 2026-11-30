@@ -21,6 +21,16 @@ final class WatchNotificationHandler: NSObject, UNUserNotificationCenterDelegate
 
             var categories = existingCategories
             categories.update(with: glucoseCategory)
+            // urgent low's Got it: the taps stop, the next urgent low waits 5 minutes
+            categories.update(with: UNNotificationCategory(
+                identifier: UntetheredWatchManager.urgentLowCategory,
+                actions: [UNNotificationAction(
+                    identifier: UntetheredWatchManager.urgentLowGotItAction,
+                    title: String(localized: "Got it (5 min)", comment: "Watch urgent low alarm: stops the taps, the alarm comes back after 5 minutes"),
+                    options: []
+                )],
+                intentIdentifiers: []
+            ))
             // the heart-rate offer's one tap (c230)
             categories.update(with: UNNotificationCategory(
                 identifier: UntetheredWatchManager.activityOfferCategory,
@@ -79,6 +89,11 @@ final class WatchNotificationHandler: NSObject, UNUserNotificationCenterDelegate
            let name = response.notification.request.content.userInfo[UntetheredWatchManager.activityOfferNameKey] as? String
         {
             Task { @MainActor in UntetheredWatchManager.shared.startOfferedOverride(named: name) }
+            return
+        }
+
+        if response.actionIdentifier == UntetheredWatchManager.urgentLowGotItAction {
+            DispatchQueue.main.async { UntetheredWatchManager.pauseUrgentLow(minutes: 5) }
             return
         }
 
