@@ -1844,7 +1844,10 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
             let verdict = UntetheredAudit.verdict(delivered: point.delivered, expected: expected)
             // insulin no record explains counts at once, whatever the history still lacks: dosing must not go over it
             if case let .unrecorded(units) = verdict {
+                auditFoundNoGap = false
                 try await bookGap(units, at: point.end, epoch: point.epoch)
+            } else {
+                auditFoundNoGap = true
             }
             // only the complete history speaks: what the watch's last records would explain is no finding
             guard historyComplete else { return }
@@ -2363,6 +2366,9 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
     @MainActor private func finishSync(epoch: Int) async {
         // the iPhone held its dosing back for these records: it says so once they are in
         let heldSince = state.audit.flatMap { $0.epoch == epoch && $0.recordsCover != true ? $0.end : nil }
+        // a difference already counted before the history was complete (`bookGap`): said when the records sort it out
+        let gapCounted = heldSince != nil && !auditFoundNoGap
+        var judged = false
         await freezeWatchDoses(epoch: epoch)
         UntetheredGate.update {
             $0.applied[epoch] = nil
@@ -2373,25 +2379,40 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         // a return audited before the history was complete is judged again; one still reading the pump does it itself
         if !state.pumpReturnPending, let point = state.audit, point.epoch == epoch {
             await judge(point, historyComplete: true)
+            judged = true
         }
-        if let heldSince { notifyWatchRecordsIn(heldFor: Date().timeIntervalSince(heldSince)) }
+        // only when the complete history explains all the pod delivered: a finding left stands as the audit says it
+        if let heldSince, judged, state.auditFinding == nil {
+            notifyWatchRecordsRecovered(heldFor: Date().timeIntervalSince(heldSince), gapCounted: gapCounted)
+        }
     }
+
+    /// The last audit found no insulin that no record explains (pending its complete history).
+    private var auditFoundNoGap = false
 
     static let watchRecordsInID = "untethered.watchRecordsIn"
 
     /// After a take-back the iPhone waits for the watch's last records, then loops without SMBs until they are in
-    /// (`UntetheredGate.watchRecordsPending`, `watchRecordsMissing`). Once they are in, a notice says the iPhone doses
-    /// as usual again (Jeremy Barnum's idea): otherwise nothing told the user when the hold ended. Not for records
-    /// that came within a minute, when the hold went by unnoticed, nor past the 30 minutes the hold lasts at most.
-    @MainActor private func notifyWatchRecordsIn(heldFor: TimeInterval) {
-        guard heldFor >= 60, heldFor < 30 * 60 else { return }
+    /// (`UntetheredGate.watchRecordsPending`, `watchRecordsMissing`), and counts insulin no record explains yet as a
+    /// bolus (`bookGap`). Once the complete history explains all the pod delivered, a notice says insulin on board is
+    /// right again (Jeremy Barnum's "Watch Records Recovered" in Loop, 28 November): Trio warned about a difference but
+    /// never said it was sorted. Not for records within a minute with nothing counted, when the hold went by unnoticed.
+    @MainActor private func notifyWatchRecordsRecovered(heldFor: TimeInterval, gapCounted: Bool) {
+        guard gapCounted || (heldFor >= 60 && heldFor < 30 * 60) else { return }
         let minutes = max(1, Int(heldFor / 60))
-        debug(.watch, "Untethered: the watch's records are in, \(minutes) min after the take-back: notice given")
-        let content = UNMutableNotificationContent()
-        content.title = String(localized: "Watch Records In")
-        content.body = String(
-            localized: "The watch's last records reached the iPhone \(minutes) min after it took the pump back. Insulin on board is complete, and the iPhone doses as usual again."
+        debug(
+            .watch,
+            "Untethered: the watch's records are in, \(minutes) min after the take-back\(gapCounted ? ", the difference counted is removed" : ""): notice given"
         )
+        let content = UNMutableNotificationContent()
+        content.title = String(localized: "Watch Records Recovered")
+        content.body = gapCounted
+            ? String(
+                localized: "The watch's last records reached the iPhone \(minutes) min after it took the pump back and explain all the pod delivered. The insulin counted for the difference is removed: insulin on board is right again, and the iPhone doses as usual."
+            )
+            : String(
+                localized: "The watch's last records reached the iPhone \(minutes) min after it took the pump back. Insulin on board is complete, and the iPhone doses as usual again."
+            )
         content.sound = .default
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: Self.watchRecordsInID, content: content, trigger: nil),
