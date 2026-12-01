@@ -1760,9 +1760,15 @@ import WatchKit
         guard !batches.isEmpty else { return }
 
         if paced {
-            // The next phone reachability change or sensor reading retries; never queue history over the sensor link.
-            guard session.isReachable else { return }
+            // In front, the next phone reachability change or sensor reading retries; in the background one batch is
+            // queued, clear of the sensor's link (`queueBatchInBackground`).
+            guard session.isReachable else {
+                _ = queueBatchInBackground(batches[0])
+                return
+            }
             if let clear = sensorWindowEnd(now: Date()) {
+                // a suspended app never reaches `clear`
+                _ = queueBatchInBackground(batches[0])
                 scheduleStream(at: clear)
                 return
             }
@@ -1795,6 +1801,31 @@ import WatchKit
         let sent = Set(sending.flatMap { $0.records.map(\.id) })
         store.update { $0.unsent = $0.unsent.subtracting(sent).intersection(currentPendingIDs) }
         scheduleRecordAckTimeoutIfNeeded()
+    }
+
+    /// In the background with the sensor link, one batch handed to WatchConnectivity's queue, which delivers it while
+    /// the app sleeps. Before, the history went only to a reachable phone; but in the background the watch sees the
+    /// phone reachable only for a moment as a reading wakes both, and the app is suspended before the history goes.
+    /// Night of 30 November, first tester: the records waited for the morning (the hand-back found the history
+    /// incomplete), and 15 times the iPhone heard nothing from the watch for 9 minutes and asked whether it still held
+    /// the pump. One batch at a time, never while another of the watch's messages is still queued, so no backlog goes
+    /// at once; never with the sensor's link up or in the 30 s before the next reading. The phone's confirmation comes
+    /// queued too.
+    private func queueBatchInBackground(_ batch: (epoch: Int, records: [UntetheredRecord])) -> Bool {
+        guard WKApplication.shared().applicationState != .active, !watchCGMIsConnected(cgmManager) else { return false }
+        let now = Date()
+        if let end = sensorWindowEnd(now: now), end.timeIntervalSince(now) > UntetheredSensorWindow.tail { return false }
+        let session = WCSession.default
+        guard !session.outstandingUserInfoTransfers.contains(where: {
+            $0.isTransferring && $0.userInfo[UntetheredEnvelope.key] != nil
+        }),
+            let payload = try? UntetheredEnvelope(epoch: batch.epoch, message: .records(batch.records)).payload()
+        else { return false }
+        session.transferUserInfo(payload)
+        let ids = Set(batch.records.map(\.id))
+        store.update { $0.unsent.subtract(ids) }
+        Task { await WatchLogger.shared.log("⌚️ Untethered: \(ids.count) record(s) queued for the phone in the background") }
+        return true
     }
 
     private func recordBatchFailed(flightID: UUID, ids: [UUID]) {
