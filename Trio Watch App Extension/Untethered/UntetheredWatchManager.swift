@@ -1348,6 +1348,12 @@ import WatchKit
 
     // MARK: - Handing back
 
+    /// A Hand Back while the phone is out of reach waits this long for it (Jeremy Barnum's idea): WatchConnectivity
+    /// coming back up or the iPhone app being woken takes a few seconds, and the hand-back was refused at once.
+    static let handBackReachWait: TimeInterval = 30
+    /// A hand-back waits for the phone to come in reach (`handBackReachWait`).
+    private(set) var isWaitingForPhone = false
+
     /// From the wrist, or because the linked override is over. Needs the phone close by.
     func end() {
         if isBolusing {
@@ -1356,14 +1362,37 @@ import WatchKit
             }
         }
         guard WCSession.default.isReachable else {
-            setError(
-                String(
-                    localized: "The phone must be reachable to take the pump back. Use Emergency Stop if it isn't coming back."
-                )
-            )
+            waitForPhoneThenEnd()
             return
         }
         apply(.end)
+    }
+
+    private func waitForPhoneThenEnd() {
+        guard !isWaitingForPhone else { return }
+        isWaitingForPhone = true
+        let started = Date()
+        Task { await WatchLogger.shared.log("⌚️ Untethered: Hand Back with the phone out of reach: waiting up to 30 s", force: true) }
+        Task { @MainActor in
+            while !WCSession.default.isReachable, Date().timeIntervalSince(started) < Self.handBackReachWait,
+                  self.data.session.phase == .active
+            {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            self.isWaitingForPhone = false
+            guard self.data.session.phase == .active else { return }
+            guard WCSession.default.isReachable else {
+                self.setError(
+                    String(
+                        localized: "The phone must be reachable to take the pump back. Use Emergency Stop if it isn't coming back."
+                    )
+                )
+                return
+            }
+            let waited = Int(Date().timeIntervalSince(started))
+            Task { await WatchLogger.shared.log("⌚️ Untethered: the phone came in reach after \(waited) s: handing back", force: true) }
+            self.apply(.end)
+        }
     }
 
     /// Two-phase, as LoopKit/Loop#2545: the watch doses on while its history drains, so the phone has all of it
