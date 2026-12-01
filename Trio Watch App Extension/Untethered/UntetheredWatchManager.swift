@@ -796,7 +796,10 @@ import WatchKit
         // the answer to the phone's ownership question too: the phone holds its dosing until it comes (6 November,
         // 07:36: the question woke the watch, the phone was out of reach for that second, the answer was dropped, and
         // the phone held its dosing for 7 minutes with "Checking with the Watch", a loop with it)
-        case .records,
+        // the hand-back's offer too: a watch app in the background is suspended before its tick resends it
+        // (1 December: offered about 11:50 with the phone reachable for a moment, then nothing until a take-back at 12:01)
+        case .handback,
+             .records,
              .released,
              .statusReport,
              .syncDone,
