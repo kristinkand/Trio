@@ -776,7 +776,7 @@ extension UntetheredWatchManager {
         func log(_ line: String) {
             Task { await WatchLogger.shared.log("⌚️ Untethered remote command (\(via)): \(line)", force: true) }
         }
-        log("\(treatment.summary), sent \(Int(age)) s ago")
+        log("\(treatment.summary), sent \(Int(age)) s ago\(treatment.validFor != nil ? ", from the iPhone's screens" : "")")
         func answer(_ delivered: Bool, _ message: String) {
             log(delivered ? "done: \(message)" : "refused: \(message)")
             if let reply {
@@ -792,7 +792,7 @@ extension UntetheredWatchManager {
         guard data.session.phase == .active, epoch == data.session.epoch, !isFinalizing, pumpManager != nil,
               let grant = data.grant
         else { return refuse(String(localized: "Command rejected: the Apple Watch doesn't have the pump right now.")) }
-        guard age <= UntetheredRemoteTreatment.window else {
+        guard age <= treatment.validFor ?? UntetheredRemoteTreatment.window else {
             return refuse(String(localized: "Command rejected: the message is too old (sent \(Int(age)) seconds ago)."))
         }
         guard age >= -UntetheredRemoteTreatment.window else {
@@ -815,7 +815,7 @@ extension UntetheredWatchManager {
                 fat: NSDecimalNumber(decimal: fat).intValue,
                 protein: NSDecimalNumber(decimal: protein).intValue,
                 at: treatment.carbsDate ?? now,
-                note: Self.remoteMealNote
+                note: treatment.note ?? Self.remoteMealNote
             )
         }
         guard let units = treatment.bolus, units > 0 else {
@@ -877,7 +877,7 @@ extension UntetheredWatchManager {
         guard data.session.phase == .active, epoch == data.session.epoch, !isFinalizing, let grant = data.grant else {
             return answer(false, String(localized: "Command rejected: the Apple Watch doesn't have the pump right now."))
         }
-        guard age <= UntetheredRemoteTreatment.window else {
+        guard age <= adjustment.validFor ?? UntetheredRemoteTreatment.window else {
             return answer(false, String(localized: "Command rejected: the message is too old (sent \(Int(age)) seconds ago)."))
         }
         guard age >= -UntetheredRemoteTreatment.window else {

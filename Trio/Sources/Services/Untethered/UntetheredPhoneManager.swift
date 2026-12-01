@@ -1630,7 +1630,7 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         )
     }
 
-    private func send(_ message: UntetheredMessage, epoch: Int) {
+    private func send(_ message: UntetheredMessage, epoch: Int, wakingWatch: Bool = false) {
         guard WCSession.isSupported(), WCSession.default.activationState == .activated,
               let payload = try? UntetheredEnvelope(epoch: epoch, message: message).payload()
         else { return }
@@ -1645,6 +1645,15 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
              .statusQuery:
             // queued as well: the watch must hear it whenever it comes back
             session.transferUserInfo(payload)
+            // a command from the iPhone's own screens: the user waits for it, and a complication transfer wakes the
+            // sleeping watch app at once, as for the ownership question below
+            if wakingWatch, session.isComplicationEnabled, session.remainingComplicationUserInfoTransfers > 0 {
+                session.transferCurrentComplicationUserInfo(payload)
+                debug(
+                    .watch,
+                    "Untethered: command from the iPhone's screens also sent as a complication transfer (\(session.remainingComplicationUserInfoTransfers) left today)"
+                )
+            }
             // The ownership question after a foreign pod session: the phone doesn't dose until it has the answer, and
             // a queued message waits for the watch's next wake (2 November, 19:49 to 19:53: the watch had only looked
             // at the pod, and the phone's SMB waited 4.5 minutes). With Trio on the watch face, a complication
@@ -1728,6 +1737,7 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         _ message: UntetheredMessage,
         id: UUID,
         summary: String,
+        wakingWatch: Bool = false,
         late: @escaping (RemoteTreatmentAnswer) -> Void
     ) async -> RemoteTreatmentAnswer {
         guard state.session.phase == .active else {
@@ -1747,7 +1757,70 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         }
         return await withCheckedContinuation { continuation in
             remoteTreatmentWaits[id] = continuation
-            send(message, epoch: epoch)
+            send(message, epoch: epoch, wakingWatch: wakingWatch)
+        }
+    }
+
+    // MARK: - Commands from the iPhone's own screens
+
+    /// While the watch has the pump, a bolus, a meal, or an override or temp target entered on the iPhone's own
+    /// screens goes to the watch as a remote command does (Deniz Cengiz's question, 1 December): the watch checks it
+    /// with its own insulin on board and history, which the iPhone's lag behind (on the night of 30 November the
+    /// watch's records reached the iPhone hours late), and carries it out or refuses it. So one device still doses.
+    /// Queued and with a complication transfer that wakes the sleeping watch app at once (the iPhone sees the watch
+    /// app as reachable only while it is open); the watch refuses it once it is 2 minutes old, so nothing arrives
+    /// later by surprise.
+    @MainActor func sendFromPhone(_ treatment: UntetheredRemoteTreatment) async -> RemoteTreatmentAnswer {
+        await forwardRemote(
+            .remoteTreatment(treatment),
+            id: treatment.id,
+            summary: "from the iPhone's screens: " + treatment.summary,
+            wakingWatch: true,
+            late: Self.notifyLateWatchAnswer
+        )
+    }
+
+    @MainActor func sendFromPhone(_ adjustment: UntetheredRemoteAdjustment) async -> RemoteTreatmentAnswer {
+        await forwardRemote(
+            .remoteAdjustment(adjustment),
+            id: adjustment.id,
+            summary: "from the iPhone's screens: " + adjustment.summary,
+            wakingWatch: true,
+            late: Self.notifyLateWatchAnswer
+        )
+    }
+
+    /// The watch answered after the screen stopped waiting.
+    private static func notifyLateWatchAnswer(_ answer: RemoteTreatmentAnswer) {
+        let body: String
+        switch answer {
+        case let .delivered(message): body = message
+        case let .refused(message): body = message
+        case .noAnswer: return
+        }
+        guard !body.isEmpty else { return }
+        let content = UNMutableNotificationContent()
+        content.title = String(localized: "Apple Watch")
+        content.body = body
+        content.sound = .default
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: "untethered.phoneCommand." + UUID().uuidString, content: content, trigger: nil),
+            withCompletionHandler: nil
+        )
+    }
+
+    /// What the screens say for the watch's answer: a title and a message.
+    static func describe(_ answer: RemoteTreatmentAnswer) -> (title: String, message: String) {
+        switch answer {
+        case let .delivered(message):
+            return (String(localized: "Sent to the Apple Watch"), message)
+        case let .refused(message):
+            return (String(localized: "Refused by the Apple Watch"), message)
+        case .noAnswer:
+            return (
+                String(localized: "No Answer Yet"),
+                String(localized: "The Apple Watch hasn't answered yet. It may still carry this out within 2 minutes of sending: check the watch before trying again.")
+            )
         }
     }
 

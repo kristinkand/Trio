@@ -66,6 +66,8 @@ struct UntetheredRemoteAdjustment: Codable, Equatable {
     let id: UUID
     let sentAt: Date
     let action: Action
+    /// Set for a command from the iPhone's own screens (`UntetheredRemoteTreatment.phoneWindow`); nil: `window`.
+    var validFor: TimeInterval? = nil
 
     var summary: String {
         switch action {
@@ -102,9 +104,16 @@ struct UntetheredRemoteTreatment: Codable, Equatable {
     let protein: Decimal?
     /// A meal's own time, when it was given one.
     let carbsDate: Date?
+    /// The meal's note from the iPhone's own screens; nil for a remote meal, noted as one.
+    var note: String? = nil
+    /// Set for a command from the iPhone's own screens (`phoneWindow`); nil: `window`.
+    var validFor: TimeInterval? = nil
 
     /// As the phone's remote control (`TrioRemoteControl.timeWindow`).
     static let window: TimeInterval = 600
+    /// A command from the iPhone's own screens is refused after 2 minutes: the user is waiting for it right then, and a
+    /// bolus must not arrive later by surprise.
+    static let phoneWindow: TimeInterval = 120
 
     /// The same for the copy the phone passes on and the copy sent straight to the watch, so the watch acts on one.
     static func id(sentAt: TimeInterval, commandType: String, bolus: Decimal?, carbs: Int?, fat: Int?, protein: Int?) -> UUID {
