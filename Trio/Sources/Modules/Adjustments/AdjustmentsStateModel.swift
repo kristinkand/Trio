@@ -29,6 +29,8 @@ extension Adjustments {
         var showUntetheredButton: Bool = false
         /// The watch's answer to an override or temp target sent to it from here (`sendAdjustmentToWatch`).
         var showWatchAnswerAlert = false
+        /// A start or stop is on its way to the watch: further taps wait for its answer.
+        var isSendingToWatch = false
         var watchAnswerTitle = ""
         var watchAnswerMessage = ""
         var id = ""

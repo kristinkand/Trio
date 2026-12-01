@@ -13,6 +13,14 @@ extension Adjustments.StateModel {
     }
 
     @MainActor func sendAdjustmentToWatch(_ action: UntetheredRemoteAdjustment.Action, _ watch: UntetheredPhoneManager) async {
+        // one at a time: on 1 December at 17:12 one override preset went four times within 2 s (taps while the first
+        // waited for its answer) and the watch started it four times; harmless for an override, but not to repeat
+        guard !isSendingToWatch else {
+            info(.treatments, "Watch mode: \(action) not sent, the last command still waits for the watch's answer")
+            return
+        }
+        isSendingToWatch = true
+        defer { isSendingToWatch = false }
         let adjustment = UntetheredRemoteAdjustment(
             id: UUID(),
             sentAt: Date(),
