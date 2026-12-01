@@ -255,10 +255,11 @@ extension Adjustments.StateModel {
     /// Enacts a Temp Target preset by enabling it.
     @MainActor func enactTempTargetPreset(withID id: NSManagedObjectID) async {
         if let watch = watchWithPump {
-            guard let preset = try? viewContext.existingObject(with: id) as? TempTargetStored,
-                  let target = preset.target?.decimalValue, let minutes = preset.duration?.decimalValue
+            // by name: the watch runs the preset itself, its own insulin setting included, and shows it as the preset
+            // (1 December, 11:41: sent as a custom target, it ran on the watch but its list showed no temp target)
+            guard let name = (try? viewContext.existingObject(with: id) as? TempTargetStored)?.name, !name.isEmpty
             else { return }
-            return await sendAdjustmentToWatch(.startTempTarget(targetMgdl: target, minutes: minutes), watch)
+            return await sendAdjustmentToWatch(.startTempTargetPreset(name: name), watch)
         }
         do {
             guard let tempTargetToEnact = try viewContext.existingObject(with: id) as? TempTargetStored else { return }
