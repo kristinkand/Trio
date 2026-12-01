@@ -142,6 +142,11 @@ extension Adjustments {
                         EditTempTargetForm(tempTargetToEdit: tempTarget, state: state)
                     }
                 }
+                .alert(state.watchAnswerTitle, isPresented: $state.showWatchAnswerAlert) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text(state.watchAnswerMessage)
+                }
                 .glassActionSheet(
                     "Override to Stop",
                     message: Text("Stop the Override \"\(state.currentActiveOverride?.name ?? "")\"?"),

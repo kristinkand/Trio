@@ -608,6 +608,13 @@ extension Treatments {
             } message: {
                 Text("\(state.determinationFailureMessage)")
             }
+            .alert(state.watchAnswerTitle, isPresented: $state.showWatchAnswerAlert) {
+                Button("OK", role: .cancel) {
+                    state.hideModal()
+                }
+            } message: {
+                Text(state.watchAnswerMessage)
+            }
         }
 
         var progressText: ProgressText {
@@ -640,6 +647,8 @@ extension Treatments {
                 isForecastVeryLow ? String(localized: "Glucose forecast is very low.") :
                 UntetheredGate.watchRecordsMissing ?
                 String(localized: "The watch's last records aren't in yet: insulin on board may be too low.") :
+                state.watchWithPump != nil ?
+                String(localized: "The Apple Watch has the pump: it checks this bolus with its own insulin on board, which the recommendation here may lag.") :
                 ""
 
             let warningColor: Color = isGlucoseVeryLow ? .red : colorScheme == .dark ? .orange : .accentColor
