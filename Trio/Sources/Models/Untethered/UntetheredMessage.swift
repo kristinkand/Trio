@@ -60,6 +60,8 @@ struct UntetheredRemoteAdjustment: Codable, Equatable {
         case cancelOverride
         /// A custom target in mg/dL for its minutes, as the phone's remote control sets one.
         case startTempTarget(targetMgdl: Decimal, minutes: Decimal)
+        /// A temp target preset by name, from the iPhone's own screens: the watch runs it as the preset, shown as such.
+        case startTempTargetPreset(name: String)
         case cancelTempTarget
     }
 
@@ -74,6 +76,7 @@ struct UntetheredRemoteAdjustment: Codable, Equatable {
         case let .startOverride(name): return "start override \(name)"
         case .cancelOverride: return "cancel override"
         case let .startTempTarget(target, minutes): return "temp target \(target) mg/dL for \(minutes) min"
+        case let .startTempTargetPreset(name): return "temp target preset \(name)"
         case .cancelTempTarget: return "cancel temp target"
         }
     }

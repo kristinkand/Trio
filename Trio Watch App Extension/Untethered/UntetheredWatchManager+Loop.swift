@@ -901,6 +901,12 @@ extension UntetheredWatchManager {
             }
             activateTempTarget(targetMgdl: target, minutes: minutes, halfBasalTarget: grant.preferences.halfBasalExerciseTarget)
             answer(true, String(localized: "Temp target set on the Apple Watch"))
+        case let .startTempTargetPreset(name):
+            guard grant.tempTargetPresets.contains(where: { $0.name == name }) else {
+                return answer(false, String(localized: "Command rejected: Preset \"\(name)\" not found."))
+            }
+            activateTempTarget(named: name)
+            answer(true, String(localized: "Temp target set on the Apple Watch"))
         case .cancelTempTarget:
             endTempTarget()
             answer(true, String(localized: "Temp target canceled on the Apple Watch"))

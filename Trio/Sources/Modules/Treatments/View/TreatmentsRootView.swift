@@ -651,7 +651,7 @@ extension Treatments {
                 UntetheredGate.watchRecordsMissing ?
                 String(localized: "The watch's last records aren't in yet: insulin on board may be too low.") :
                 state.watchWithPump != nil ?
-                String(localized: "The Apple Watch has the pump: it checks this bolus with its own insulin on board, which the recommendation here may lag.") :
+                String(localized: "Watch mode: this bolus goes to the Apple Watch, which checks it with its own insulin on board. The recommendation here may lag the watch's.") :
                 ""
 
             let warningColor: Color = isGlucoseVeryLow ? .red : colorScheme == .dark ? .orange : .accentColor
@@ -813,7 +813,8 @@ extension Treatments {
             let hasInsulin = state.amount > 0
             let hasCarbs = state.carbs > 0
             let hasFatOrProtein = state.fat > 0 || state.protein > 0
-            let bolusString = state.externalInsulin ? String(localized: "External Insulin") : String(localized: "Enact Bolus")
+            let bolusString = state.externalInsulin ? String(localized: "External Insulin") :
+                state.watchWithPump != nil ? String(localized: "Send Bolus to Watch") : String(localized: "Enact Bolus")
 
             // Note: when a pump bolus is in progress, the row is rendered by `bolusInProgressView`
             // (Home-style card), so this label's in-progress branch is intentionally absent.
