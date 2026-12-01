@@ -2718,6 +2718,8 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
     }
 
     @MainActor private func finishSync(epoch: Int) async {
+        // the iPhone held its dosing back for these records: it says so once they are in
+        let heldSince = state.audit.flatMap { $0.epoch == epoch && $0.recordsCover != true ? $0.end : nil }
         await freezeWatchDoses(epoch: epoch)
         UntetheredGate.update {
             $0.applied[epoch] = nil
@@ -2729,6 +2731,29 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         if !state.pumpReturnPending, let point = state.audit, point.epoch == epoch {
             await judge(point, historyComplete: true)
         }
+        if let heldSince { notifyWatchRecordsIn(heldFor: Date().timeIntervalSince(heldSince)) }
+    }
+
+    static let watchRecordsInID = "untethered.watchRecordsIn"
+
+    /// After a take-back the iPhone waits for the watch's last records, then loops without SMBs until they are in
+    /// (`UntetheredGate.watchRecordsPending`, `watchRecordsMissing`). Once they are in, a notice says the iPhone doses
+    /// as usual again (Jeremy Barnum's idea): otherwise nothing told the user when the hold ended. Not for records
+    /// that came within a minute, when the hold went by unnoticed, nor past the 30 minutes the hold lasts at most.
+    @MainActor private func notifyWatchRecordsIn(heldFor: TimeInterval) {
+        guard heldFor >= 60, heldFor < 30 * 60 else { return }
+        let minutes = max(1, Int(heldFor / 60))
+        debug(.watch, "Untethered: the watch's records are in, \(minutes) min after the take-back: notice given")
+        let content = UNMutableNotificationContent()
+        content.title = String(localized: "Watch Records In")
+        content.body = String(
+            localized: "The watch's last records reached the iPhone \(minutes) min after it took the pump back. Insulin on board is complete, and the iPhone doses as usual again."
+        )
+        content.sound = .default
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: Self.watchRecordsInID, content: content, trigger: nil),
+            withCompletionHandler: nil
+        )
     }
 
     /// The watch's last records are in, so it finalizes nothing more: a dose it last reported as running stays as
