@@ -1539,6 +1539,11 @@ import WatchKit
         let epoch = data.session.epoch
         Task { @MainActor in
             defer { self.isBusy = false }
+            // Records queued in the background (`queueBatchInBackground`) wait for WatchConnectivity's queue and the
+            // phone's queued confirmation: the hand-back sends them again directly, the phone storing each only once.
+            // On 1 December at 11:47 a batch queued 3 s before was still not on the phone at 11:53, and the hand-back
+            // waited the whole 3 minutes for its confirmation.
+            self.resend(Array((self.store.data.pending[epoch] ?? [:]).values.map(\.id)))
             // a phone that doesn't confirm the backlog in time gets the rest with the last records
             let drainUntil = Date().addingTimeInterval(Self.drainLimit)
             while self.hasUnconfirmedRecords(epoch), Date() < drainUntil, self.data.session.phase == .ending {
