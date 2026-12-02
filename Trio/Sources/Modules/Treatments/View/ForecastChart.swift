@@ -100,24 +100,34 @@ struct ForecastChart: View {
             .background { pillBackground(.primary) }
 
         case .iob:
+            // text and VoiceOver as dev's IOB pill (23d4c5766)
             HStack {
                 Image(systemName: "syringe")
-                Text(String(format: "%.2f U", NSDecimalNumber(decimal: state.iob).doubleValue))
+                Text(state.iob.formattedIOB() + String(localized: " U", comment: "Insulin unit"))
             }
             .font(.footnote)
             .foregroundStyle(Color.insulin)
             .padding(8)
             .background { pillBackground(Color.insulin) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text("Insulin on board"))
+            .accessibilityValue(Text(state.iob.formattedIOB() + " " + UnitSpelling.spoken("U")))
 
         case .cob:
+            // text and VoiceOver as dev's COB pill (23d4c5766)
+            let cobText = (Formatter.decimalFormatterWithTwoFractionDigits.string(from: NSNumber(value: state.cob)) ?? "0")
+                + String(localized: " g", comment: "gram of carbs")
             HStack {
                 Image(systemName: "fork.knife.circle")
-                Text("\(state.cob) g")
+                Text(cobText)
             }
             .font(.footnote)
             .foregroundStyle(Color.loopYellow)
             .padding(8)
             .background { pillBackground(Color.loopYellow) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text("Carbs on board"))
+            .accessibilityValue(Text(cobText))
         }
     }
 
