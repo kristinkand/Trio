@@ -153,6 +153,15 @@ extension UserInterfaceSettings {
                     header: Text("Home View Settings"),
                     content: {
                         VStack {
+                            Toggle("Simple Home Screen", isOn: $state.simpleHomeScreen)
+                            Text(
+                                "Only glucose, insulin on board and treatments: no basal or COB/IOB graphs, no forecast, no COB and no eventual glucose."
+                            )
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.bottom)
                             Toggle("Show X-Axis Grid Lines", isOn: $state.xGridLines)
                             Toggle("Show Y-Axis Grid Lines", isOn: $state.yGridLines)
                             Toggle("Show Previous Day's BG", isOn: $state.showPreviousDayGlucose).padding(.top)

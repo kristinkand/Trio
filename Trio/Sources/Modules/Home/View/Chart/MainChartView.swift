@@ -264,9 +264,10 @@ extension MainChartView {
     // Pane splits of the chart's own allocation, preserving the proportions
     // of the previous screen-height fractions (0.05 / 0.33 / 0.12 = 10% /
     // 66% / 24% of the 50% chart block).
-    var basalHeight: CGFloat { chartHeight * 0.10 }
-    var mainHeight: CGFloat { chartHeight * 0.66 }
-    var cobIobHeight: CGFloat { chartHeight * 0.24 }
+    // Simple Home Screen: no basal pane, and of the bottom pane only the strip with the hour labels
+    var basalHeight: CGFloat { state.simpleHomeScreen ? 0 : chartHeight * 0.10 }
+    var mainHeight: CGFloat { state.simpleHomeScreen ? chartHeight * 0.92 : chartHeight * 0.66 }
+    var cobIobHeight: CGFloat { state.simpleHomeScreen ? chartHeight * 0.08 : chartHeight * 0.24 }
 
     private var windowSeconds: TimeInterval {
         max(renderWindowEnd.timeIntervalSince(renderWindowStart), 1)
@@ -468,7 +469,7 @@ extension MainChartView {
                 // determination's own timestamp: the lookup picks the newest
                 // determination within ±150 s of the scrub point, so drawing its
                 // value at the rule's x floats the dot off the stepped line.
-                if let selectedCOBValue {
+                if !state.simpleHomeScreen, let selectedCOBValue {
                     let dotX = xPosition(for: selectedCOBValue.deliverAt ?? selectionDate)
                     let y = cobIobYPosition(forChartValue: Double(selectedCOBValue.cob))
                     Circle().fill(Color.orange.opacity(0.8))
@@ -478,7 +479,7 @@ extension MainChartView {
                         .frame(width: 6, height: 6)
                         .position(x: dotX, y: y)
                 }
-                if let selectedIOBValue {
+                if !state.simpleHomeScreen, let selectedIOBValue {
                     let dotX = xPosition(for: selectedIOBValue.deliverAt ?? selectionDate)
                     let scaled = MainChartHelper.scaledIobAmount(selectedIOBValue.iob?.doubleValue ?? 0)
                     let y = cobIobYPosition(forChartValue: scaled)
@@ -973,7 +974,7 @@ struct MainChartCanvas: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            basalChart
+            if !state.simpleHomeScreen { basalChart }
             mainChart
             cobIobChart
         }
@@ -1061,15 +1062,17 @@ extension MainChartCanvas {
                 now: state.timerDate
             )
 
-            ForecastView(
-                preprocessedData: state.preprocessedData,
-                minForecast: state.minForecast,
-                maxForecast: state.maxForecast,
-                units: state.units,
-                maxValue: state.maxYAxisValue,
-                forecastDisplayType: state.forecastDisplayType,
-                lastDeterminationDate: state.determinationsFromPersistence.first?.deliverAt ?? .distantPast
-            )
+            if !state.simpleHomeScreen {
+                ForecastView(
+                    preprocessedData: state.preprocessedData,
+                    minForecast: state.minForecast,
+                    maxForecast: state.maxForecast,
+                    units: state.units,
+                    maxValue: state.maxYAxisValue,
+                    forecastDisplayType: state.forecastDisplayType,
+                    lastDeterminationDate: state.determinationsFromPersistence.first?.deliverAt ?? .distantPast
+                )
+            }
 
             GlucoseChartView(
                 glucoseData: glucose,

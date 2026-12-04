@@ -53,6 +53,8 @@ struct TrioSettings: JSON, Equatable, Encodable {
     var low: Decimal = 70
     var glucoseColorScheme: GlucoseColorScheme = .dynamicColor
     var xGridLines: Bool = true
+    /// Home without the basal pane, the COB/IOB pane, the forecast, the COB field and the eventual glucose.
+    var simpleHomeScreen: Bool = true
     var yGridLines: Bool = true
     var hideInsulinBadge: Bool = false
     var allowDilution: Bool = false
@@ -334,6 +336,10 @@ extension TrioSettings: Decodable {
 
         if let xGridLines = try? container.decode(Bool.self, forKey: .xGridLines) {
             settings.xGridLines = xGridLines
+        }
+
+        if let value = try? container.decode(Bool.self, forKey: .simpleHomeScreen) {
+            settings.simpleHomeScreen = value
         }
 
         if let yGridLines = try? container.decode(Bool.self, forKey: .yGridLines) {

@@ -200,34 +200,36 @@ extension Home.RootView {
             .accessibilityAction { state.isLoopStatusPresented = true }
             /// eventualBG string at bottomTrailing
 
-            if let eventualBG = state.enactedAndNonEnactedDeterminations.first?.eventualBG {
-                let eventualGlucose = eventualBG as Decimal
-                HStack {
-                    Image(systemName: "arrow.right.circle")
-                        .font(.callout)
-                        .fontWeight(.bold)
+            if !state.simpleHomeScreen {
+                if let eventualBG = state.enactedAndNonEnactedDeterminations.first?.eventualBG {
+                    let eventualGlucose = eventualBG as Decimal
+                    HStack {
+                        Image(systemName: "arrow.right.circle")
+                            .font(.callout)
+                            .fontWeight(.bold)
 
-                    Text(eventualGlucose.formatted(for: state.units))
-                        .font(.callout)
-                        .fontWeight(.bold)
-                        .fontDesign(.rounded)
+                        Text(eventualGlucose.formatted(for: state.units))
+                            .font(.callout)
+                            .fontWeight(.bold)
+                            .fontDesign(.rounded)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text("Eventual glucose"))
+                    .accessibilityValue(Text(
+                        eventualGlucose.formatted(for: state.units)
+                            + " " + state.units.spokenValue
+                    ))
+                } else {
+                    HStack {
+                        Image(systemName: "arrow.right.circle")
+                            .font(.callout).fontWeight(.bold)
+                        Text("--")
+                            .font(.callout).fontWeight(.bold).fontDesign(.rounded)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text("Eventual glucose"))
+                    .accessibilityValue(Text(verbatim: "--"))
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text("Eventual glucose"))
-                .accessibilityValue(Text(
-                    eventualGlucose.formatted(for: state.units)
-                        + " " + state.units.spokenValue
-                ))
-            } else {
-                HStack {
-                    Image(systemName: "arrow.right.circle")
-                        .font(.callout).fontWeight(.bold)
-                    Text("--")
-                        .font(.callout).fontWeight(.bold).fontDesign(.rounded)
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text("Eventual glucose"))
-                .accessibilityValue(Text(verbatim: "--"))
             }
         }
     }

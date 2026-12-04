@@ -103,6 +103,8 @@ extension Home {
         var glucoseColorScheme: GlucoseColorScheme = .staticColor
         var eA1cDisplayUnit: EstimatedA1cDisplayUnit = .percent
         var displayXgridLines: Bool = false
+        /// Settings › User Interface › Simple Home Screen
+        var simpleHomeScreen: Bool = true
         var displayYgridLines: Bool = false
         var thresholdLines: Bool = false
         var bolusDisplayThreshold: BolusDisplayThreshold = .allUnits
@@ -732,6 +734,7 @@ extension Home {
             highGlucose = settingsManager.settings.high
             eA1cDisplayUnit = settingsManager.settings.eA1cDisplayUnit
             displayXgridLines = settingsManager.settings.xGridLines
+            simpleHomeScreen = settingsManager.settings.simpleHomeScreen
             displayYgridLines = settingsManager.settings.yGridLines
             bolusDisplayThreshold = settingsManager.settings.bolusDisplayThreshold
             thresholdLines = settingsManager.settings.rulerMarks
@@ -1048,6 +1051,7 @@ extension Home.StateModel:
         eA1cDisplayUnit = settingsManager.settings.eA1cDisplayUnit
         glucoseColorScheme = settingsManager.settings.glucoseColorScheme
         displayXgridLines = settingsManager.settings.xGridLines
+        simpleHomeScreen = settingsManager.settings.simpleHomeScreen
         displayYgridLines = settingsManager.settings.yGridLines
         thresholdLines = settingsManager.settings.rulerMarks
         showPreviousDayGlucose = settingsManager.settings.showPreviousDayGlucose

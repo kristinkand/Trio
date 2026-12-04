@@ -6,9 +6,12 @@ extension MainChartCanvas {
     var cobIobChart: some View {
         Chart {
             drawCurrentTimeMarker()
-            drawCOBIOBChart()
-            drawIobProjection()
-            drawCobProjection()
+            // Simple Home Screen: only the hour labels
+            if !state.simpleHomeScreen {
+                drawCOBIOBChart()
+                drawIobProjection()
+                drawCobProjection()
+            }
         }
         .chartLegend(.hidden)
         .frame(width: canvasWidth, height: cobIobHeight)

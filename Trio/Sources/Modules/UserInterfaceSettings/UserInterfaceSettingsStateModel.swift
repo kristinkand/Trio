@@ -5,6 +5,7 @@ extension UserInterfaceSettings {
         @Published var low: Decimal = 70
         @Published var high: Decimal = 180
         @Published var xGridLines = false
+        @Published var simpleHomeScreen = true
         @Published var yGridLines: Bool = false
         @Published var rulerMarks: Bool = true
         @Published var showPreviousDayGlucose: Bool = false
@@ -28,6 +29,7 @@ extension UserInterfaceSettings {
             self.units = units
 
             subscribeSetting(\.xGridLines, on: $xGridLines) { xGridLines = $0 }
+            subscribeSetting(\.simpleHomeScreen, on: $simpleHomeScreen) { simpleHomeScreen = $0 }
             subscribeSetting(\.yGridLines, on: $yGridLines) { yGridLines = $0 }
             subscribeSetting(\.rulerMarks, on: $rulerMarks) { rulerMarks = $0 }
             subscribeSetting(\.showPreviousDayGlucose, on: $showPreviousDayGlucose) { showPreviousDayGlucose = $0 }

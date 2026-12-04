@@ -103,30 +103,32 @@ extension Home.RootView {
 
     @ViewBuilder private var liveMealPanel: some View {
         ZStack {
-            // the carb value itself sits on the panel's midline; the icon hangs off it
-            Text(
-                (
-                    Formatter.decimalFormatterWithTwoFractionDigits.string(
+            if !state.simpleHomeScreen {
+                // the carb value itself sits on the panel's midline; the icon hangs off it
+                Text(
+                    (
+                        Formatter.decimalFormatterWithTwoFractionDigits.string(
+                            from: NSNumber(value: state.enactedAndNonEnactedDeterminations.first?.cob ?? 0)
+                        ) ?? "0"
+                    ) +
+                        String(localized: " g", comment: "gram of carbs")
+                )
+                .font(.callout).fontWeight(.bold).fontDesign(.rounded)
+                .overlay(alignment: .leading) {
+                    Image(systemName: "fork.knife")
+                        .font(.callout)
+                        .foregroundColor(.loopYellow)
+                        .alignmentGuide(.leading) { $0.width + 5 }
+                        .accessibilityHidden(true)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text("Carbs on board"))
+                .accessibilityValue(Text(
+                    (Formatter.decimalFormatterWithTwoFractionDigits.string(
                         from: NSNumber(value: state.enactedAndNonEnactedDeterminations.first?.cob ?? 0)
-                    ) ?? "0"
-                ) +
-                    String(localized: " g", comment: "gram of carbs")
-            )
-            .font(.callout).fontWeight(.bold).fontDesign(.rounded)
-            .overlay(alignment: .leading) {
-                Image(systemName: "fork.knife")
-                    .font(.callout)
-                    .foregroundColor(.loopYellow)
-                    .alignmentGuide(.leading) { $0.width + 5 }
-                    .accessibilityHidden(true)
+                    ) ?? "0") + String(localized: " g", comment: "gram of carbs")
+                ))
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text("Carbs on board"))
-            .accessibilityValue(Text(
-                (Formatter.decimalFormatterWithTwoFractionDigits.string(
-                    from: NSNumber(value: state.enactedAndNonEnactedDeterminations.first?.cob ?? 0)
-                ) ?? "0") + String(localized: " g", comment: "gram of carbs")
-            ))
 
             HStack {
                 HStack {
