@@ -52,9 +52,10 @@ func watchCGMUnreliableReading(_ manager: CGMManager?) -> (date: Date, mgdl: Int
 }
 
 /// On a wake that isn't the sensor's own, the G7's acquisition re-checks itself: a lost Bluetooth
-/// callback can leave no connect standing and nothing that notices.
+/// callback can leave no connect standing and nothing that notices. Since G7SensorKit #110 that check runs from
+/// `fetchNewDataIfNeeded`, as the watch's reader does it (nightscout/Trio#1833).
 func watchCGMRecheckAcquisition(_ manager: CGMManager?) {
-    (manager as? G7CGMManager)?.recheckAcquisition()
+    (manager as? G7CGMManager)?.fetchNewDataIfNeeded { _ in }
 }
 
 /// The manager has no key for its sensor yet: it needs the sensor's code, or searches for a sensor it never connected to.
