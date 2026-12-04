@@ -229,8 +229,9 @@ struct UntetheredStatusView: View {
 
     // MARK: - Figures
 
-    /// Basal and the watch's battery as two lines, the way Settings lists values (28 November: three tiles in two
-    /// columns read as clutter). The reservoir is on the pump and sensor page.
+    /// Basal, the watch's battery, the pod and the sensor, one line each, the way Settings lists values (28 November:
+    /// three tiles in two columns read as clutter). The pod and the sensor as the watch itself sees them, in place of
+    /// the devices page, which watch mode leaves out (4 December).
     private var tiles: some View {
         VStack(spacing: 6) {
             row("Basal", systemImage: "chart.bar.fill", tint: .blue, value: (manager.deliveredBasalRate ?? data.lastDetermination?.rate).map {
@@ -243,9 +244,43 @@ struct UntetheredStatusView: View {
                 tint: (UntetheredWatchManager.batteryPercent ?? 100) < 20 ? .red : .green,
                 value: UntetheredWatchManager.batteryPercent.map { "\($0) %" }
             )
+            Divider()
+            let podExpires = watchPumpExpiresAt(manager.pumpManager)
+            // as the phone's pod timer: orange in the last 24 hours, red in the last 8
+            row("Pod", systemImage: "cross.vial.fill", tint: lifeColor(podExpires, warning: 24, critical: 8), value: podExpires.map(timeLeft))
+            Divider()
+            let reservoir = watchPumpReservoir(manager.pumpManager) ?? data.reservoir
+            row(
+                "Reservoir",
+                systemImage: "drop.fill",
+                tint: reservoir.map(PeripheralsView.reservoirColor) ?? .secondary,
+                value: reservoir.map(PeripheralsView.reservoirText)
+            )
+            Divider()
+            let sensorExpires = watchCGMExpiresAt(manager.cgmManager)
+            row(
+                "Sensor",
+                systemImage: "sensor.tag.radiowaves.forward.fill",
+                // as the phone's G7 arc: orange in the last day, red in the grace period
+                tint: watchCGMIsPastExpiry(manager.cgmManager) ? .loopRed : lifeColor(sensorExpires, warning: 24, critical: 0),
+                value: sensorExpires.map(timeLeft)
+            )
         }
         .padding(8)
         .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    /// Time left, as the devices page counts it down; "Replace" once it has run out.
+    private func timeLeft(until expiresAt: Date) -> String {
+        expiresAt > Date() ? PeripheralsView.remainingTime(until: expiresAt, now: Date()) :
+            String(localized: "Replace", comment: "Watch: patch pump expired")
+    }
+
+    /// Green, orange within `warning` hours of the end, red within `critical` hours.
+    private func lifeColor(_ expiresAt: Date?, warning: Double, critical: Double) -> Color {
+        guard let expiresAt else { return .secondary }
+        let hours = expiresAt.timeIntervalSinceNow / 3600
+        return hours <= critical ? .loopRed : hours <= warning ? .orange : .loopGreen
     }
 
     /// One line: the label on the left, the value on the right, and a chevron where it opens something.

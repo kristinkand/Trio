@@ -3,8 +3,8 @@ import SwiftUI
 
 /// Devices page — pump and CGM peripheral lifetime at a glance.
 ///
-/// From EJM0/Trio (Elias Maurer, `PeripheralsView`). In this fork the phone's data can be overridden by what the
-/// watch knows itself while it runs the pod and the sensor (untethered mode): `own`.
+/// From EJM0/Trio (Elias Maurer, `PeripheralsView`). Not shown in watch mode: the status page has the pod and the
+/// sensor then, as the watch itself sees them.
 ///
 /// Laid out as two gauges side by side so the page reads like the rest of the
 /// carousel: content floats on the shared gradient, no card chrome, and the
@@ -22,19 +22,9 @@ import SwiftUI
 /// patterns over `Decimal`, and ternaries inside view initializers. Each of
 /// those is cheap on its own but they compound into multi-minute SwiftUI type
 /// checking, so values are computed into explicitly typed locals first.
-/// The pod and the sensor as the watch itself sees them, while it runs them (untethered mode).
-struct WatchOwnDevices {
-    var reservoir: Decimal?
-    var expiresAt: Date?
-    var activatedAt: Date?
-    var sensorExpiresAt: Date?
-}
-
 struct PeripheralsView: View {
     let state: WatchState
     let isWatchStateDated: Bool
-    /// Set while the watch runs the pod and the sensor: their values come from the watch and are never dated.
-    var own: WatchOwnDevices?
 
     /// Matches the phone's `0xDEAD_BEEF` sentinel for "reservoir is above the
     /// pump's reportable threshold" (Omnipod caps its reading at 50 U).
@@ -53,7 +43,7 @@ struct PeripheralsView: View {
     private static let staleValue = "--"
 
     /// As the phone's `SensorRemainingTimeFormatter`: "2d 5h", "7h", "35m", "< 1m".
-    private static func remainingTime(until expiresAt: Date, now: Date) -> String {
+    static func remainingTime(until expiresAt: Date, now: Date) -> String {
         let totalMinutes = Int(max(0, expiresAt.timeIntervalSince(now))) / 60
         let days = totalMinutes / (60 * 24)
         let hours = (totalMinutes / 60) % 24
@@ -68,18 +58,16 @@ struct PeripheralsView: View {
         return "<\u{00A0}1\u{00A0}\(m)"
     }
 
-    // MARK: - Values (the watch's own first, while it has the devices)
+    // MARK: - Values
 
-    private var pumpReservoir: Decimal? { own?.reservoir ?? state.pumpReservoir }
-    private var pumpExpiresAt: Date? { own?.expiresAt ?? state.pumpExpiresAt }
-    private var pumpActivatedAt: Date? { own?.activatedAt ?? state.pumpActivatedAt }
-    /// The phone's pump message is about its own link, not the watch's, while the watch has the pod.
-    private var pumpStatusMessage: String? { own == nil ? state.pumpStatusMessage : nil }
-    private var pumpBatteryPercent: Int? { own == nil ? state.pumpBatteryPercent : nil }
-    private var cgmSensorExpiresAt: Date? { own?.sensorExpiresAt ?? state.cgmSensorExpiresAt }
-    /// The phone's numbers are old; the watch's own aren't.
-    private var isPumpDated: Bool { own == nil && isWatchStateDated }
-    private var isSensorDated: Bool { isWatchStateDated && own?.sensorExpiresAt == nil }
+    private var pumpReservoir: Decimal? { state.pumpReservoir }
+    private var pumpExpiresAt: Date? { state.pumpExpiresAt }
+    private var pumpActivatedAt: Date? { state.pumpActivatedAt }
+    private var pumpStatusMessage: String? { state.pumpStatusMessage }
+    private var pumpBatteryPercent: Int? { state.pumpBatteryPercent }
+    private var cgmSensorExpiresAt: Date? { state.cgmSensorExpiresAt }
+    private var isPumpDated: Bool { isWatchStateDated }
+    private var isSensorDated: Bool { isWatchStateDated }
 
     // MARK: - Availability
 
@@ -108,7 +96,7 @@ struct PeripheralsView: View {
     // MARK: - Body
 
     var body: some View {
-        // the watch's own values change without a phone push: look again every half minute
+        // the countdowns change without a phone push: look again every half minute
         TimelineView(.periodic(from: .now, by: 30)) { _ in
             content
         }
@@ -214,8 +202,8 @@ struct PeripheralsView: View {
             PeripheralMessage(text: statusMessage, color: Color.orange)
         } else {
             if let reservoir = pumpReservoir {
-                let value: String = isPumpDated ? Self.staleValue : reservoirText(reservoir)
-                let color: Color = isPumpDated ? Color.secondary : reservoirColor(reservoir)
+                let value: String = isPumpDated ? Self.staleValue : Self.reservoirText(reservoir)
+                let color: Color = isPumpDated ? Color.secondary : Self.reservoirColor(reservoir)
 
                 PeripheralMetric(icon: "cross.vial.fill", value: value, color: color)
             }
@@ -229,7 +217,7 @@ struct PeripheralsView: View {
         }
     }
 
-    private func reservoirText(_ reservoir: Decimal) -> String {
+    static func reservoirText(_ reservoir: Decimal) -> String {
         let unit = String(localized: "U", comment: "Insulin unit")
         if reservoir == Self.reservoirAboveThreshold {
             return "50+ \(unit)"
@@ -239,7 +227,7 @@ struct PeripheralsView: View {
     }
 
     /// Mirrors `PumpView.reservoirColor` on the phone.
-    private func reservoirColor(_ reservoir: Decimal) -> Color {
+    static func reservoirColor(_ reservoir: Decimal) -> Color {
         if reservoir == Self.reservoirAboveThreshold { return Color.insulin }
         if reservoir <= Decimal(10) { return Color.loopRed }
         if reservoir <= Decimal(30) { return Color.orange }

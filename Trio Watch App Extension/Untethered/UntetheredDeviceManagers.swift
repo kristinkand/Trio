@@ -81,11 +81,6 @@ func watchPumpExpiresAt(_ pump: PumpManager?) -> Date? {
     (pump as? OmniPumpManager)?.state.podState?.expiresAt
 }
 
-/// When the pod was activated; nil for a pump without one.
-func watchPumpActivatedAt(_ pump: PumpManager?) -> Date? {
-    (pump as? OmniPumpManager)?.state.podState?.activatedAt
-}
-
 /// The state the CGM kit's adopt would build from another controller's export, for the session that takes the watch
 /// reader's key instead: built here as a plain state, because building the adopted manager to read its state opens a
 /// Bluetooth central, and a second manager's central under the same restore identifier never came up (1 November,
@@ -104,6 +99,12 @@ func watchCGMExpiresAt(_ manager: CGMManager?) -> Date? {
     guard let g7 = manager as? G7CGMManager else { return nil }
     if let expires = g7.sensorExpiresAt, expires > Date() { return expires }
     return g7.sensorEndsAt ?? g7.sensorExpiresAt
+}
+
+/// Past the sensor's 10 days, in its grace period or ended: the phone shows it red.
+func watchCGMIsPastExpiry(_ manager: CGMManager?) -> Bool {
+    guard let expires = (manager as? G7CGMManager)?.sensorExpiresAt else { return false }
+    return expires <= Date()
 }
 
 /// Whether the pod is done and wants replacing (faulted, out of insulin, or past its 72 h expiry): only then

@@ -16,28 +16,20 @@ struct TrioMainWatchView: View {
     @State private var showingSnoozeOptions = false
 
     // Pages in order: bubble, chart (with the alarm bell, which replaces the alarm page: 29 November), devices (pump
-    // and sensor lifetime), untethered mode's status page (start, hand back, history, the log), the watch's own G7
-    // reader (its switch), and last, while it loops, the watch's own loop status.
+    // and sensor lifetime; not in watch mode, where the status page has them), untethered mode's status page (start,
+    // hand back, history, the log), the watch's own G7 reader (its switch), and last, while it loops, the watch's own
+    // loop status.
     private let devicesPage = 2
+    /// In watch mode the status page shows the pod and the sensor as the watch sees them (4 December).
+    private var showsDevicesPage: Bool { !untethered.isActive }
     /// Untethered mode off on the phone: no status page, but a session still running keeps it.
     private var showsUntethered: Bool { state.untetheredMode || untethered.isActive }
-    private var statusPage: Int { devicesPage + 1 }
+    private var statusPage: Int { showsDevicesPage ? devicesPage + 1 : devicesPage }
     /// The watch's own loop status, while it loops.
     private var watchSensorPage: Int { (showsUntethered ? statusPage : devicesPage) + 1 }
     /// Last, while it loops.
     private var loopPage: Int? { untethered.isActive ? watchSensorPage + 1 : nil }
     private var lastPage: Int { loopPage ?? watchSensorPage }
-
-    /// While the watch runs the pod and the sensor, the Devices page shows them as the watch sees them.
-    private var ownDevices: WatchOwnDevices? {
-        guard untethered.isActive else { return nil }
-        return WatchOwnDevices(
-            reservoir: watchPumpReservoir(untethered.pumpManager) ?? untethered.data.reservoir,
-            expiresAt: watchPumpExpiresAt(untethered.pumpManager),
-            activatedAt: watchPumpActivatedAt(untethered.pumpManager),
-            sensorExpiresAt: watchCGMExpiresAt(untethered.cgmManager)
-        )
-    }
 
     // misc
     @State private var currentPage: Int = 0
@@ -212,12 +204,10 @@ struct TrioMainWatchView: View {
                 .tag(1)
 
                 // Page 3: pump and sensor lifetime (EJM0/Trio's Devices page, Elias Maurer)
-                PeripheralsView(
-                    state: state,
-                    isWatchStateDated: isWatchStateDated || isSessionUnreachable,
-                    own: ownDevices
-                )
-                .tag(devicesPage)
+                if showsDevicesPage {
+                    PeripheralsView(state: state, isWatchStateDated: isWatchStateDated || isSessionUnreachable)
+                        .tag(devicesPage)
+                }
 
                 if showsUntethered {
                     UntetheredStatusView(manager: untethered).tag(statusPage)
@@ -232,8 +222,9 @@ struct TrioMainWatchView: View {
                 }
             }
             .onChange(of: untethered.isActive) { _, isActive in
-                // to the status page as a session starts, and from the loop page to it as the session ends
-                if isActive || currentPage == watchSensorPage + 1 { currentPage = statusPage }
+                // to the status page as a session starts, and from the pages after the chart as it ends: the devices
+                // page comes and goes with the session, so the numbers of those pages change
+                if isActive || currentPage >= devicesPage { currentPage = statusPage }
             }
             // the pairing note is on the status page
             .onChange(of: untethered.isPairingSensor) { _, isPairing in
