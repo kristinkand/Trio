@@ -77,6 +77,9 @@ let package = Package(
             sources: [
                 "Sources/APS/OpenAPSSwift",
                 "Sources/APS/Extensions/DecimalExtensions.swift",
+                // The algorithm files use the app's `debug`/`warning` helpers, which the
+                // package gets from this shim instead of the (AppKit-dependent) Logger target
+                "Sources/APS/OpenAPSSwift/AlgorithmLoggingShim.swift",
                 "Sources/APS/OpenAPS/OrefPipeline.swift",
                 "Sources/Helpers/TempTargetCalculations.swift",
                 "Sources/Models/DosingMode.swift",

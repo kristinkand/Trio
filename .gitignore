@@ -84,3 +84,6 @@ fastlane/test_output
 fastlane/FastlaneRunner
 
 ConfigOverride.xcconfig*.bak
+ConfigOverride.xcconfig
+# The replay fixtures link made by the weekly sync gate (a local path, not data)
+BoostPort/BoostV5Core/Tests/BoostV5CoreTests/Fixtures
