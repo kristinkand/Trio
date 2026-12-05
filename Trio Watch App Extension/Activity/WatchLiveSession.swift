@@ -214,7 +214,6 @@ extension TrioWatchAppDelegate {
         }
     }
 
-    func handleActiveWorkoutRecovery() {
-        WatchLiveSession.shared.recover()
-    }
+    // A recovered workout goes through `handleActiveWorkoutRecovery()` in TrioWatchAppDelegate: watch mode's
+    // `recoverWorkout()` takes it back, or hands it to `WatchLiveSession.recover()` when precise mode is on.
 }
