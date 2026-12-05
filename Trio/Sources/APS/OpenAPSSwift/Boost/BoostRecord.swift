@@ -419,6 +419,8 @@ final class BoostRecordStore {
     }
 }
 
+// OpenAPS is the app's: the algorithm package (swift test) and the watch compile this file without it.
+#if !TRIO_ALGORITHM_PACKAGE && !os(watchOS)
 extension OpenAPS {
     private static func dbl(_ d: Decimal) -> Double { (d as NSDecimalNumber).doubleValue }
 
@@ -516,6 +518,7 @@ extension OpenAPS {
         )
     }
 }
+#endif
 
 extension BoostRecord {
     private static let sentHashKey = "boost.ns.settingsHash"
