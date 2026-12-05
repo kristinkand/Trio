@@ -92,6 +92,19 @@ final class TrioWatchAppDelegate: NSObject, WKApplicationDelegate {
             return
         }
         for task in backgroundTasks {
+            // Tim's heart rate and steps: a refresh scheduled for them completes once they are sent
+            if let refresh = task as? WKApplicationRefreshBackgroundTask,
+               (refresh.userInfo as? String) == WatchActivityMonitor.backgroundRefreshIdentifier
+            {
+                task.expirationHandler = { [weak self, weak task] in
+                    let expire = { if let task { self?.completeOnce(task) } }
+                    if Thread.isMainThread { expire() } else { DispatchQueue.main.sync(execute: expire) }
+                }
+                WatchActivityMonitor.shared.handleBackgroundRefresh {
+                    DispatchQueue.main.async { self.completeOnce(task) }
+                }
+                continue
+            }
             switch task {
             case let bluetoothTask as WKBluetoothAlertRefreshBackgroundTask:
                 // the sensor's wake, the reader's or a session's: held long enough for the reading (and a loop)
@@ -118,6 +131,8 @@ final class TrioWatchAppDelegate: NSObject, WKApplicationDelegate {
                     }
                     // a reading in this wake loops through the CGM delegate; the wake itself only checks (EJM0 cfbb364)
                     if UntetheredWatchManager.shared.isActive { UntetheredWatchManager.shared.recheckCGM() }
+                    // the sensor's wake, about every 5 min: Tim's heart rate and steps go to the phone (at most once a minute)
+                    WatchActivityMonitor.shared.sensorDidWake()
                     DispatchQueue.main.asyncAfter(deadline: .now() + Self.untetheredBluetoothHold) {
                         self.releaseUntethered(bluetoothTask)
                     }
@@ -134,6 +149,8 @@ final class TrioWatchAppDelegate: NSObject, WKApplicationDelegate {
                 }
                 // the reader's acquisition backstop (`WatchCGMHost`): a sensor connect still missing goes in now
                 MainActor.assumeIsolated { WatchCGMHost.shared.recheckAcquisition() }
+                // also a chance for Tim's heart rate and steps (at most once a minute); not waited for
+                WatchActivityMonitor.shared.sensorDidWake()
                 // the session's own wake: one refresh is pending at a time
                 UntetheredWatchManager.shared.scheduleSessionRefresh()
                 // A few seconds for the re-check to lodge its request before suspending.

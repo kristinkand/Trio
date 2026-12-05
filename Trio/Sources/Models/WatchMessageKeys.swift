@@ -194,6 +194,25 @@ enum WatchMessageKeys {
     static let forecastConeMin = "forecastConeMin"
     static let forecastConeMax = "forecastConeMax"
     static let forecastLines = "forecastLines"
+
+    // Watch sensor data (heart rate, steps) sent from the watch to the phone
+    static let watchActivityEnabled = "watchActivityEnabled"
+    static let watchActivity = "watchActivity"
+    static let heartRateSamples = "heartRateSamples"
+    static let stepSamples = "stepSamples"
+    static let start = "start"
+    static let end = "end"
+    static let value = "value"
+    static let watchStatus = "watchStatus"
+    static let liveSession = "liveSession"
+    static let motionAuthorization = "motionAuthorization"
+    static let stepError = "stepError"
+    static let stepSource = "stepSource"
+    static let liveSessionError = "liveSessionError"
+    static let watchActivityPreciseMode = "watchActivityPreciseMode"
+    static let preciseMode = "preciseMode"
+    static let trigger = "trigger"
+    static let restingHeartRate = "restingHeartRate"
 }
 
 /// One element of Extended Untethered Mode's minimal watch screen, arranged on the phone like the Live Activity's

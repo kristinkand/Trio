@@ -2081,6 +2081,8 @@ extension UntetheredWatchManager: CGMManagerDelegate {
         // watchOS starts a workout only for an app in front: one that failed in the background (a fallback start) goes
         // again as soon as Trio is opened
         guard workoutKeepAlive == nil, !workoutEndedByUser, !workoutStartFailed || inFront else { return }
+        // watchOS runs one workout at a time: Tim's precise heart-rate session gives way (it won't start while ours runs)
+        WatchLiveSession.shared.stop()
         // an attempt let go above may still answer: only the current one counts
         weak var current: UntetheredWorkoutKeepAlive?
         let keepAlive = UntetheredWorkoutKeepAlive(onChange: { [weak self] isRunning, note in
@@ -2129,7 +2131,12 @@ extension UntetheredWatchManager: CGMManagerDelegate {
     func recoverWorkout() {
         guard workoutKeepAlive == nil else { return }
         guard isActive, WatchState.shared.untetheredWorkout else {
-            HKHealthStore().recoverActiveWorkoutSession { session, _ in session?.end() }
+            // not ours: Tim's precise heart-rate session takes it back when it's on, else it ends
+            if WatchActivityMonitor.shared.isEnabled, WatchActivityMonitor.shared.isPreciseMode {
+                WatchLiveSession.shared.recover()
+            } else {
+                HKHealthStore().recoverActiveWorkoutSession { session, _ in session?.end() }
+            }
             return
         }
         updateWorkoutKeepAlive()

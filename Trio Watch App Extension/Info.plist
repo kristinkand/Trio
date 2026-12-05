@@ -7,9 +7,11 @@
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Trio on the watch can read your Dexcom G7 directly, so glucose and alerts keep working when your iPhone is out of reach. In untethered mode it also runs your pod.</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Extended Untethered Mode runs a workout session to keep Trio running. The workout is never saved.</string>
+	<string>Trio reads heart rate and steps on the watch and sends them to Trio on your iPhone for activity-aware dosing, since the iPhone cannot read Health while it is locked. Extended Untethered Mode runs a workout session to keep Trio running.</string>
 	<key>NSHealthUpdateUsageDescription</key>
-	<string>Extended Untethered Mode runs a workout session to keep Trio running. The workout is never saved.</string>
+	<string>Trio runs a workout on the watch for Extended Untethered Mode, and optionally to collect minute-by-minute heart rate and steps. The workout is not saved to Health.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>Trio counts steps on the watch and sends them to Trio on your iPhone for activity-aware dosing.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>bluetooth-central</string>

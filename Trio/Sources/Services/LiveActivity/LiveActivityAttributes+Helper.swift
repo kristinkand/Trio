@@ -120,7 +120,8 @@ extension LiveActivityAttributes.ContentState {
             useDetailedViewWatchOS: settings.smartStackView == .detailed,
             simpleViewStyle: LiveActivityAttributes.SimpleViewStyle(settings: settings),
             detailedViewState: detailedState,
-            isInitialState: false
+            isInitialState: false,
+            boost: determination?.boost
         )
     }
 }

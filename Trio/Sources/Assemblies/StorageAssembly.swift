@@ -21,5 +21,6 @@ final class StorageAssembly: Assembly {
         container.register(Keychain.self) { _ in BaseKeychain() }
         container.register(AlertHistoryStorage.self) { r in BaseAlertHistoryStorage(resolver: r) }
         container.register(PlacementLogStorage.self) { r in BasePlacementLogStorage(resolver: r) }
+        container.register(WatchActivityStorage.self) { r in BaseWatchActivityStorage(resolver: r) }
     }
 }

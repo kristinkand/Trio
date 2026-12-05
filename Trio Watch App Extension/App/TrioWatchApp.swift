@@ -12,6 +12,7 @@ import WatchKit
         // restores a running untethered session and its devices
         _ = UntetheredWatchManager.shared
         WatchNotificationHandler.shared.configure()
+        WatchActivityMonitor.shared.start()
         WatchLogger.shared.info(.lifecycle, "App launched")
     }
 
@@ -48,6 +49,7 @@ import WatchKit
                 UntetheredWatchManager.shared.refresh()
                 // the phone's newest state, if the one shown is old
                 WatchState.shared.refreshIfNeeded()
+                WatchActivityMonitor.shared.appDidBecomeActive()
             }
         }
     }
