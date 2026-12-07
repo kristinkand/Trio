@@ -491,8 +491,9 @@ struct TrioMainWatchView: View {
     TrioMainWatchView()
 }
 
-/// Ends the chart's scrubbing (GlucoseChartView), which then hands the crown back to the pages: by turning the
-/// crown back past now, after 10 seconds without a turn, or on leaving the chart page. A tap on the chart ends it too.
+/// Ends the chart's scrubbing (GlucoseChartView), which then hands the crown back to the pages: after 10 seconds
+/// without a turn, or on leaving the chart page. A tap on the chart ends it too. Turning back past now no longer ends
+/// it: the rest of that turn paged away from the chart (dnzxy, 3 December); the scrub stops at now instead.
 struct ChartScrubEnd: ViewModifier {
     @Binding var isScrubbing: Bool
     @Binding var scrubSteps: Double
@@ -500,9 +501,6 @@ struct ChartScrubEnd: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: scrubSteps) { _, steps in
-                if isScrubbing, steps < 0 { stop() }
-            }
             .onChange(of: currentPage) { _, page in
                 if page != 1, isScrubbing { stop() }
             }

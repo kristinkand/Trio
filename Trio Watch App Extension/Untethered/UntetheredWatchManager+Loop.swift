@@ -3013,13 +3013,19 @@ extension UntetheredWatchManager {
                 WatchTreatmentMarker(
                     id: event.id,
                     date: event.timestamp,
-                    kind: event.type == .smb || event.isSMB == true ? .smb : .bolus
+                    kind: event.type == .smb || event.isSMB == true ? .smb : .bolus,
+                    amount: event.amount.map { NSDecimalNumber(decimal: $0).doubleValue }
                 )
             }
         let carbs = data.carbs.filter { ($0.actualDate ?? $0.createdAt) >= dayAgo && !($0.isFPU ?? false) && $0.carbs > 0 }
             .map { entry in
                 let date = entry.actualDate ?? entry.createdAt
-                return WatchTreatmentMarker(id: entry.id ?? "\(date.timeIntervalSince1970)", date: date, kind: .carbs)
+                return WatchTreatmentMarker(
+                    id: entry.id ?? "\(date.timeIntervalSince1970)",
+                    date: date,
+                    kind: .carbs,
+                    amount: NSDecimalNumber(decimal: entry.carbs).doubleValue
+                )
             }
         state.treatmentMarkers = boluses + carbs
         state.showSyncingAnimation = false
