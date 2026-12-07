@@ -270,6 +270,11 @@ struct TrioMainWatchView: View {
                             .frame(alignment: .leading)
                             .minimumScaleFactor(0.5)
                     }.font(.caption2)
+                        // in watch mode a tap opens the watch's insulin history (after dnzxy's watch mode)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if UntetheredWatchManager.shared.isActive { navigationPath.append(UntetheredHistoryView.Kind.insulin) }
+                        }
                 }
 
                 ToolbarItem(placement: .topBarTrailing) {
@@ -283,6 +288,10 @@ struct TrioMainWatchView: View {
                             .frame(alignment: .trailing)
                             .minimumScaleFactor(0.5)
                     }.font(.caption2)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if UntetheredWatchManager.shared.isActive { navigationPath.append(UntetheredHistoryView.Kind.carbs) }
+                        }
                 }
 
                 ToolbarItemGroup(placement: .bottomBar) {
@@ -384,6 +393,9 @@ struct TrioMainWatchView: View {
                     showingTempTargetSheet = false
                     navigationPath.append(NavigationDestinations.acknowledgmentPending)
                 }
+            }
+            .navigationDestination(for: UntetheredHistoryView.Kind.self) { kind in
+                UntetheredHistoryView(manager: UntetheredWatchManager.shared, kind: kind)
             }
             .navigationDestination(for: NavigationDestinations.self) { destination in
                 switch destination {
