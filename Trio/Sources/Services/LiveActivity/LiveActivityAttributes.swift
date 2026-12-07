@@ -48,6 +48,9 @@ struct LiveActivityAttributes: ActivityAttributes {
         /// "Watch mode" instead of its last loop, and goes stale by the readings only. Optional: older states decode.
         var watchMode: Bool? = nil
 
+        /// Watch mode without a loop of the watch's in the last 30 minutes on the phone: IOB and COB show "--".
+        var hidesLoopValues: Bool { watchMode == true && date == nil }
+
         /// The Boost phase and dose when Boost is active; nil otherwise.
         var boost: BoostLine?
     }
