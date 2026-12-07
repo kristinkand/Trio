@@ -91,6 +91,7 @@ struct TrioSettings: JSON, Equatable, Encodable {
     /// While untethered with the phone out of reach, the watch uploads its readings and loops to Nightscout itself,
     /// over Wi-Fi or its own cellular connection. Off until chosen.
     var nightscoutUploadWatch: Bool = false
+    var watchUsageMode: WatchUsageMode = .companion
     /// The watch’s own urgent low alarm sounds through Silent Mode.
     var useCriticalAlertsWatch: Bool = false
     var watchComplicationCornerValue: WatchComplicationValue = WatchComplicationDefaults.cornerValue
@@ -447,6 +448,10 @@ extension TrioSettings: Decodable {
 
         if let nightscoutUploadWatch = try? container.decode(Bool.self, forKey: .nightscoutUploadWatch) {
             settings.nightscoutUploadWatch = nightscoutUploadWatch
+        }
+
+        if let watchUsageMode = try? container.decode(WatchUsageMode.self, forKey: .watchUsageMode) {
+            settings.watchUsageMode = watchUsageMode
         }
 
         if let useCriticalAlertsWatch = try? container.decode(Bool.self, forKey: .useCriticalAlertsWatch) {
