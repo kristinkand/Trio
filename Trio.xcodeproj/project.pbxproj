@@ -431,6 +431,7 @@
 		3BBB76AA2E01C70B0040977D /* MealCob.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BBB76A92E01C7070040977D /* MealCob.swift */; };
 		3BBC22632DF5B94100169236 /* AutosensTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BBC22622DF5B93900169236 /* AutosensTests.swift */; };
 		B0057150A11F2026BA5E0002 /* BoostISFAutosensTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0057150A11F2026BA5E0001 /* BoostISFAutosensTests.swift */; };
+		AECA9D13FF26B184E11AB073 /* BoostComposedFloorGateNeededTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4945AE923033CBA7A255087 /* BoostComposedFloorGateNeededTests.swift */; };
 		3BC07D6F3017B837004F96AF /* DecimalExtensions+SwiftUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BC07D6E3017B830004F96AF /* DecimalExtensions+SwiftUI.swift */; };
 		3BC26E552D7418830066ACD6 /* IobSuspendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BC26E542D7418830066ACD6 /* IobSuspendTests.swift */; };
 		3BCA5F7C2DC7B16400A7EAC7 /* pumphistory-with-external.json in Resources */ = {isa = PBXBuildFile; fileRef = 3BCA5F7B2DC7B15400A7EAC7 /* pumphistory-with-external.json */; };
@@ -1936,6 +1937,7 @@
 		3BBB76A92E01C7070040977D /* MealCob.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealCob.swift; sourceTree = "<group>"; };
 		3BBC22622DF5B93900169236 /* AutosensTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutosensTests.swift; sourceTree = "<group>"; };
 		B0057150A11F2026BA5E0001 /* BoostISFAutosensTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoostISFAutosensTests.swift; sourceTree = "<group>"; };
+		D4945AE923033CBA7A255087 /* BoostComposedFloorGateNeededTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BoostComposedFloorGateNeededTests.swift; path = TrioTests/BoostComposedFloorGateNeededTests.swift; sourceTree = SOURCE_ROOT; };
 		3BC07D6E3017B830004F96AF /* DecimalExtensions+SwiftUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DecimalExtensions+SwiftUI.swift"; sourceTree = "<group>"; };
 		3BC26E542D7418830066ACD6 /* IobSuspendTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IobSuspendTests.swift; sourceTree = "<group>"; };
 		3BCA5F7B2DC7B15400A7EAC7 /* pumphistory-with-external.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "pumphistory-with-external.json"; sourceTree = "<group>"; };
@@ -4389,6 +4391,7 @@
 				3B1C5C3F2D68E269004E9273 /* utils */,
 				3BBC22622DF5B93900169236 /* AutosensTests.swift */,
 				B0057150A11F2026BA5E0001 /* BoostISFAutosensTests.swift */,
+				D4945AE923033CBA7A255087 /* BoostComposedFloorGateNeededTests.swift */,
 				3BA643E92ED9FAD8007BC31F /* DetermineBasalAggressiveDosingTests.swift */,
 				DD30B9FF2E0745C400DA677C /* DetermineBasalDeltaCalculationTests.swift */,
 				3B8221B12E5882D900585156 /* DetermineBasalEarlyExitTests.swift */,
@@ -7575,6 +7578,7 @@
 				3BE2F1E82E030E2F009E2900 /* MealCobTests.swift in Sources */,
 				3BBC22632DF5B94100169236 /* AutosensTests.swift in Sources */,
 				B0057150A11F2026BA5E0002 /* BoostISFAutosensTests.swift in Sources */,
+				AECA9D13FF26B184E11AB073 /* BoostComposedFloorGateNeededTests.swift in Sources */,
 				BD8FC0542D66186000B95AED /* TestError.swift in Sources */,
 				FB9012AE66284A92A6531037 /* NightscoutUploadSerializerTests.swift in Sources */,
 				5A0A11000000000000000210 /* SettingsAnalysisChecksTests.swift in Sources */,
