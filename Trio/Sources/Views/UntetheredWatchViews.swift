@@ -589,8 +589,12 @@ struct UntetheredStartSheet: View {
                     }
                 } else if manager.isWatchInCharge {
                     Section {
+                        // only once the watch has taken it: before, the start is still under way (8 December)
                         Label(
-                            manager.isHandingBack ? "The watch is handing back…" : "The watch has the pump and loops on its own.",
+                            manager.isHandingBack ? "The watch is handing back…"
+                                : manager.isReachingWatch ? "Reaching the watch…"
+                                : manager.isHandingOver ? "Handing the pump to the watch…"
+                                : "The watch has the pump and loops on its own.",
                             systemImage: "applewatch"
                         )
                     }
