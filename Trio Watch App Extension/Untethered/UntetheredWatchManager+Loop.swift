@@ -254,10 +254,10 @@ extension UntetheredWatchManager {
     }
 
     /// With the phone out of reach, the readings and the loop's status go to Nightscout from the watch
-    /// (`WatchNightscoutUploader`); with the phone in reach it uploads what the watch streams to it, as before. A
+    /// (`UntetheredNightscoutUploader`); with the phone in reach it uploads what the watch streams to it, as before. A
     /// status that went up is noted in the history, so the phone doesn't upload that loop again after the hand-back.
     @MainActor func uploadToNightscout(_ loop: (determination: Determination, enactedAt: Date?)?, grant: UntetheredGrant) async {
-        guard !WCSession.default.isReachable, await WatchNightscoutUploader.shared.isConfigured else { return }
+        guard !WCSession.default.isReachable, await UntetheredNightscoutUploader.shared.isConfigured else { return }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
         let status = loop.flatMap { loop in
             try? UntetheredNightscout.deviceStatus(
@@ -281,7 +281,7 @@ extension UntetheredWatchManager {
             tempTargets: data.tempTargets,
             overrides: data.endedOverrides + (activeOverride(at: now).map { [Self.overrideRun($0, endedAt: nil)] } ?? [])
         )
-        let outcome = await WatchNightscoutUploader.shared.upload(glucose: data.glucose, status: status, treatments: treatments)
+        let outcome = await UntetheredNightscoutUploader.shared.upload(glucose: data.glucose, status: status, treatments: treatments)
         if outcome.statusUploaded, let deliverAt = loop?.determination.deliverAt {
             store.record(
                 UntetheredRecord(key: UntetheredRecord.nightscoutKey(deliverAt), date: Date(), kind: .nightscoutUploaded(deliverAt)),
