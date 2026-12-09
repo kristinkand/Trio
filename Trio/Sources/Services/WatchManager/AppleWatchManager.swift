@@ -354,7 +354,13 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
                         options: 0
                     )
                 }
-                watchState.watchNightscout = self.watchNightscoutCredentials()
+                // only to a watch that reads the sensor: a watch without readings of its own has nothing to upload.
+                // On this branch the G7 has no Read on Apple Watch: the watch reads it when its session is direct
+                // (set further down, after the early return without readings), so that counts too.
+                let watchReadsG7Directly = (self.fetchGlucoseManager?.cgmManager as? G7CGMManager)
+                    .map { $0.state.sessionMode == .direct && $0.state.sensorID != nil } ?? false
+                watchState.watchNightscout = watchState.watchReadsSensor || watchReadsG7Directly ?
+                    self.watchNightscoutCredentials() : nil
 
                 guard let latestGlucose = glucoseObjects.first else {
                     return watchState
