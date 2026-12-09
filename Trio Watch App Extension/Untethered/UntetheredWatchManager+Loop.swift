@@ -1126,6 +1126,7 @@ extension UntetheredWatchManager {
         let state = WatchState.shared
         guard data.session.phase == .idle, state.fallbackLoop, state.untetheredMode, state.allowUntetheredStartWithoutPhone
         else { return }
+        guard !dropPhoneSilentWarningOnCharger() else { return }
         // about once a minute is enough: the phone's messages come in bursts
         guard Date().timeIntervalSince(phoneSilentScheduledAt ?? .distantPast) > 60 else { return }
         phoneSilentScheduledAt = Date()
@@ -1136,6 +1137,20 @@ extension UntetheredWatchManager {
             after: Self.phoneSilentAfter,
             asksForAction: true
         )
+    }
+
+    /// On the charger the watch sleeps, and the phone's messages wait until it wakes: the warning came on 8 December
+    /// (tester) after two hours of charging while the iPhone looped all along. While the watch charges, no warning
+    /// is pending; it is set again with the phone's first message after the charger. True when it dropped it.
+    @discardableResult
+    func dropPhoneSilentWarningOnCharger() -> Bool {
+        guard Self.isCharging else { return false }
+        if phoneSilentScheduledAt != nil {
+            phoneSilentScheduledAt = nil
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [Self.phoneSilentID])
+            Task { await WatchLogger.shared.log("⌚️ Untethered: on the charger, no \"No Word From iPhone\" warning") }
+        }
+        return true
     }
 
     /// The last loop's IOB, while it is recent, with the boluses since it: the loop's own SMB and anything after
