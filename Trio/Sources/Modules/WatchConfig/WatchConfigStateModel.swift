@@ -28,6 +28,7 @@ extension WatchConfig {
         @Published var cgmSharesWithWatch = false
         @Published var cgmName = ""
         @Published var watchReadsSensor = false
+        @Published var uploadWatchReadingsToNightscout = false
         @Published var complicationCornerValue: WatchComplicationValue = WatchComplicationDefaults.cornerValue
         @Published var complicationSecondaryValue: WatchComplicationValue = WatchComplicationDefaults.secondaryValue
         @Published var complicationStaleMinutes: Int = WatchComplicationDefaults.staleMinutes
@@ -76,6 +77,9 @@ extension WatchConfig {
             subscribeSetting(\.nightscoutUploadWatch, on: $nightscoutUploadWatch) { nightscoutUploadWatch = $0 }
             subscribeSetting(\.watchUsageMode, on: $watchUsageMode) { watchUsageMode = $0 }
             subscribeSetting(\.useCriticalAlertsWatch, on: $useCriticalAlertsWatch) { useCriticalAlertsWatch = $0 }
+            subscribeSetting(\.uploadWatchReadingsToNightscout, on: $uploadWatchReadingsToNightscout) {
+                uploadWatchReadingsToNightscout = $0
+            }
             subscribeSetting(\.watchComplicationCornerValue, on: $complicationCornerValue) { complicationCornerValue = $0 }
             subscribeSetting(\.watchComplicationSecondaryValue, on: $complicationSecondaryValue) {
                 complicationSecondaryValue = $0

@@ -1324,7 +1324,7 @@ import WidgetKit
         // the phone's Upload to Nightscout From the Watch: the address and secret hash, or empty to forget them
         if let nightscout = message[WatchMessageKeys.nightscoutWatch] as? [String: Any] {
             let credentials = UntetheredNightscoutCredentials(dictionary: nightscout)
-            Task { await WatchNightscoutUploader.shared.setCredentials(credentials) }
+            Task { await UntetheredNightscoutUploader.shared.setCredentials(credentials) }
         }
 
         if let workout = message[WatchMessageKeys.untetheredWorkoutWatch] as? Bool, workout != untetheredWorkout {
@@ -1444,6 +1444,9 @@ import WidgetKit
         }
         // every phone state: a new sensor builds the reader's manager again, the same one is a wake
         Task { @MainActor in WatchCGMHost.shared.update(from: self) }
+        if let nightscout = message[WatchMessageKeys.watchNightscout] as? [String: String] {
+            Task { await WatchNightscoutUploader.shared.setCredentials(WatchNightscoutCredentials(dictionary: nightscout)) }
+        }
 
         // the watch's own reading first; the phone's only while the watch has none fresh
         applyOwnOverlay()
@@ -1457,6 +1460,7 @@ import WidgetKit
         ownReadings += readings.filter { !known.contains(Int($0.dateString.timeIntervalSince1970 / 60)) }
         ownReadings.sort { $0.dateString < $1.dateString }
         applyOwnOverlay()
+        uploadOwnReadings(readings)
     }
 
     /// The watch's own readings after `date`, oldest first: a session the fallback starts begins with them.
@@ -1474,6 +1478,16 @@ import WidgetKit
     /// Picks the reading shown again, as time passes: called when the watch app comes to the front.
     func refreshShownReading() {
         applyOwnOverlay()
+    }
+
+    private func uploadOwnReadings(_ readings: [BloodGlucose], now: Date = Date()) {
+        var new: [BloodGlucose] = []
+        if !phoneReadingsAreFresh(at: now) {
+            let phoneNewest = phoneNewestReading ?? .distantPast
+            // the phone's copy of a reading is a few seconds off the watch's
+            new = readings.filter { $0.dateString > phoneNewest.addingTimeInterval(150) }
+        }
+        Task { await WatchNightscoutUploader.shared.upload(adding: new, now: now) }
     }
 
     /// The watch's own newest reading is shown while it is fresh (`ownReadingFreshFor`), or while it is newer than the
