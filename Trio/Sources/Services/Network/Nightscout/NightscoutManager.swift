@@ -786,7 +786,7 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
             uploader: uploader,
             // the loop's own time: a backlog uploaded newest first still leaves Nightscout on the newest loop
             created_at: fetchedEnactedDetermination?.timestamp ?? modifiedSuggestedDetermination?.deliverAt,
-            watchBattery: WatchBattery.latest
+            watchBattery: settingsManager.settings.watchBatteryToNightscout ? WatchBatteryStore.latest : nil
         )
 
         do {

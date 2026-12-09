@@ -509,6 +509,7 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
                     )
                     watchState.watchReadsSensor = watchState.watchSensorConfiguration != nil
                 }
+                watchState.watchBatteryToNightscout = self.settingsManager.settings.watchBatteryToNightscout
                 watchState.glucoseRangeLow = self.lowGlucose
                 watchState.glucoseRangeHigh = self.highGlucose
                 watchState.glucoseRangeTarget = currentGlucoseTarget
@@ -861,6 +862,7 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
         if let lastLoopDate = state.lastLoopDate {
             dictionary[WatchMessageKeys.lastLoopDate] = lastLoopDate.timeIntervalSince1970
         }
+        dictionary[WatchMessageKeys.watchBatteryToNightscout] = state.watchBatteryToNightscout
         dictionary[WatchMessageKeys.watchSensorConfiguration] = state.watchSensorConfiguration
         dictionary[WatchMessageKeys.watchReadsSensor] = state.watchReadsSensor
         dictionary[WatchMessageKeys.watchNightscout] = state.watchNightscout?.dictionary ?? [String: String]()
@@ -1401,6 +1403,13 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
         }
     }
 
+    func session(_: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
+        if let battery = applicationContext[WatchMessageKeys.watchBattery] as? [String: Any] {
+            WatchBatteryStore.store(battery)
+            Task { @MainActor in await self.untethered.checkWatchBattery() }
+        }
+    }
+
     func session(_: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
         WatchAppPresence.heardFromWatch()
         if userInfo[UntetheredEnvelope.key] != nil {
@@ -1412,7 +1421,7 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
             return
         }
         if let battery = userInfo[WatchMessageKeys.watchBattery] as? [String: Any] {
-            WatchBattery.store(battery)
+            WatchBatteryStore.store(battery)
             Task { @MainActor in await self.untethered.checkWatchBattery() }
             if let readiness = userInfo[WatchMessageKeys.watchReadiness] as? [String: Any] {
                 WatchReadiness.store(readiness)

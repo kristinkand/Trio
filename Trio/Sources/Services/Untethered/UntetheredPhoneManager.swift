@@ -629,7 +629,7 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
     @MainActor func checkWatchBattery() async {
         guard state.session.phase == .active, !UntetheredGate.isLocked,
               watchBatteryHandBackFor != state.session.epoch,
-              let battery = WatchBattery.latest, !battery.isCharging, battery.battery <= Self.watchBatteryHandBackAt,
+              let battery = WatchBatteryStore.latest, !battery.isCharging, battery.battery <= Self.watchBatteryHandBackAt,
               let own = PhoneOwnGlucose.newest, Date().timeIntervalSince(own) < Self.phoneNearWithin
         else { return }
         watchBatteryHandBackFor = state.session.epoch
@@ -654,7 +654,7 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
     /// and not from the charger.
     static let watchBatteryLikelyEmptyAt = 15
     private var watchBatteryRanLow: Int? {
-        guard let report = WatchBattery.lastReport, !report.isCharging,
+        guard let report = WatchBatteryStore.lastReport, !report.isCharging,
               report.battery <= Self.watchBatteryLikelyEmptyAt,
               report.timestamp >= (watchInChargeSince ?? .distantFuture)
         else { return nil }
