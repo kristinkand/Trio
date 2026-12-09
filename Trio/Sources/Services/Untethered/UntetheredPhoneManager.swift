@@ -584,9 +584,15 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         )
         let content = UNMutableNotificationContent()
         content.title = String(localized: "No Word From the Watch")
-        content.body = String(
-            localized: "The watch has the pump, but the iPhone hasn't heard from it for \(minutes) minutes, though both are near the sensor. Open Trio on the watch and check that it loops. If it doesn't open, take the pump back on the iPhone."
-        )
+        if let low = watchBatteryRanLow {
+            content.body = String(
+                localized: "The watch has the pump, but the iPhone hasn't heard from it for \(minutes) minutes, and its battery was at \(low) % when it last reported: it has probably run out. Take the pump back on the iPhone."
+            )
+        } else {
+            content.body = String(
+                localized: "The watch has the pump, but the iPhone hasn't heard from it for \(minutes) minutes, though both are near the sensor. Open Trio on the watch and check that it loops. If it doesn't open, take the pump back on the iPhone."
+            )
+        }
         content.sound = .default
         content.interruptionLevel = .timeSensitive
         UNUserNotificationCenter.current().add(
@@ -633,8 +639,39 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         await end()
     }
 
+    /// A watch that went quiet after a low battery report most likely ran out: then the notices say so and ask for
+    /// the take-back, instead of blaming the connection (7 December, third tester: "the connection seems down, restart
+    /// the iPhone" after 64 min, when the watch had reported 10 % and gone dark). The report must be from this session
+    /// and not from the charger.
+    static let watchBatteryLikelyEmptyAt = 15
+    private var watchBatteryRanLow: Int? {
+        guard let report = WatchBattery.lastReport, !report.isCharging,
+              report.battery <= Self.watchBatteryLikelyEmptyAt,
+              report.timestamp >= (watchInChargeSince ?? .distantFuture)
+        else { return nil }
+        return report.battery
+    }
+
     /// The second notice of a long silence (`watchLinkDownAfter`): says what is most likely down and what fixed it.
     @MainActor private func notifyWatchLinkDown(minutes: Int) {
+        if let low = watchBatteryRanLow {
+            warning(
+                .watch,
+                "Untethered: nothing from the watch for \(minutes) min after its battery report of \(low) %: it has probably run out; take-back suggested"
+            )
+            let content = UNMutableNotificationContent()
+            content.title = String(localized: "Watch Battery Probably Empty")
+            content.body = String(
+                localized: "The iPhone hasn't heard from the watch for \(minutes) minutes, and the watch's battery was at \(low) % when it last reported. It has probably run out and stopped looping. Take the pump back on the iPhone, then charge the watch."
+            )
+            content.sound = .default
+            content.interruptionLevel = .timeSensitive
+            UNUserNotificationCenter.current().add(
+                UNNotificationRequest(identifier: Self.watchLinkDownID, content: content, trigger: nil),
+                withCompletionHandler: nil
+            )
+            return
+        }
         warning(
             .watch,
             "Untethered: nothing from the watch for \(minutes) min with both near the sensor: the connection between iPhone and watch seems down; restarting the iPhone suggested"

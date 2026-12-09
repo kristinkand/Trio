@@ -40,6 +40,19 @@ struct WatchBattery: JSON {
         guard Date().timeIntervalSince(date) < maxAge else { return nil }
         return WatchBattery(battery: percent, isCharging: saved["charging"] as? Bool ?? false, timestamp: date)
     }
+
+    /// The watch's last report, however old: a watch that went quiet after a low one most likely ran out.
+    static var lastReport: WatchBattery? {
+        guard let saved = UserDefaults.standard.dictionary(forKey: key),
+              let percent = (saved["percent"] as? NSNumber)?.intValue,
+              let at = saved["date"] as? TimeInterval
+        else { return nil }
+        return WatchBattery(
+            battery: percent,
+            isCharging: saved["charging"] as? Bool ?? false,
+            timestamp: Date(timeIntervalSince1970: at)
+        )
+    }
 }
 
 struct OpenAPSStatus: JSON {
