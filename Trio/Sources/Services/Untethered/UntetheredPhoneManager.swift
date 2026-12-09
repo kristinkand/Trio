@@ -2240,13 +2240,14 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         do {
             // an earlier verdict's booking is replaced, never counted as a record
             await removeGap(epoch: point.epoch)
-            let expected = UntetheredAudit.expectedDelivery(
+            let parts = UntetheredAudit.expectedDeliveryParts(
                 from: point.start,
                 to: point.end,
                 history: try await pumpHistoryStorage.getPumpHistory(),
                 basalProfile: storage.retrieve(OpenAPS.Settings.basalProfile, as: [BasalProfileEntry].self) ?? [],
                 bolusDeliveryRate: (apsManager.pumpManager as? PumpDeliveryOdometer)?.bolusDeliveryRate ?? 0
             )
+            let expected = parts.total
             // to the hundredth: the records' sum came out as 0.000050868113835652676 U after a look at the pod
             let rounded = { (value: Decimal) in value.formatted(.number.precision(.fractionLength(0 ... 2))) }
             // Records that already explain all the pod delivered can't lack insulin: no wait for the watch's
@@ -2259,6 +2260,11 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
             debug(
                 .watch,
                 "Untethered: audit\(notes.isEmpty ? "" : " (\(notes.joined(separator: ", ")))") — pump \(rounded(point.delivered)) U, records \(rounded(expected)) U"
+            )
+            // where a difference comes from (9 December, first tester: records 0.42 U over the pod after 25 h)
+            debug(
+                .watch,
+                "Untethered: audit records — boluses \(rounded(parts.boluses)) U, temps as reported \(rounded(parts.reportedTemps)) U, temps by rate × time \(rounded(parts.unreportedTemps)) U (\(parts.unreportedCount)), scheduled basal \(rounded(parts.scheduledBasal)) U"
             )
             let verdict = UntetheredAudit.verdict(delivered: point.delivered, expected: expected)
             // insulin no record explains counts at once, whatever the history still lacks: dosing must not go over it
