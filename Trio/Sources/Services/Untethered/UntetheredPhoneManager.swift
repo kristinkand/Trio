@@ -1175,7 +1175,11 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
                 .map(\.date).max()
             if let newestLoop {
                 debug(.watch, "Untethered: \(records.count) record(s) in, the newest loop \(Int(Date().timeIntervalSince(newestLoop))) s old")
-                self.endLoopWait(timedOut: false)
+                // the waiting is for the loop on this reading: an earlier one, queued since the last wake, often comes
+                // first (9 December: the wait ended on it and Trio slept before this reading's loop arrived)
+                if let since = self.loopWaitSince, newestLoop >= since.addingTimeInterval(-Self.ownReadingLeadsLoop) {
+                    self.endLoopWait(timedOut: false)
+                }
             }
             // acknowledged as soon as stored, so the watch's backlog stays small while it loops
             if let replyHandler,
@@ -1455,6 +1459,8 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
     /// before (9 December, first tester: the Live Activity "often outdated"). After each of the phone's own readings
     /// Trio keeps running up to 30 s, until the watch's records come in.
     static let watchLoopWait: TimeInterval = 30
+    /// The watch loops on the reading the phone got: its loop is at most this much older than the phone's wake for it.
+    static let ownReadingLeadsLoop: TimeInterval = 60
 
     @MainActor private func holdForWatchLoop() {
         guard state.session.phase == .active, loopWaitTask == .invalid,
