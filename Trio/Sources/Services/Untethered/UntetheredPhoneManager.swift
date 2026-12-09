@@ -186,6 +186,8 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
     /// Keeps Trio running while a start waits for the watch: suspended, its retries stopped (4 December, 15:08:08 to
     /// 15:11:21: Trio went to the background 6 s after the watch's tap and next ran to say "the watch did not answer").
     private var startWaitTask = UIBackgroundTaskIdentifier.invalid
+    private var loopWaitTask = UIBackgroundTaskIdentifier.invalid
+    private var loopWaitSince: Date?
     /// The start's prepare, sent again the moment the watch app runs.
     private var pendingPrepare: (message: UntetheredMessage, epoch: Int)?
     private var lastHandledForeignSessionAt: Date?
@@ -287,6 +289,7 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
                     await self?.tickWhileWaiting()
                     await self?.checkWatchSilence()
                     await self?.checkWatchBattery()
+                    self?.holdForWatchLoop()
                     self?.checkReadiness()
                 }
             }
@@ -1167,6 +1170,13 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         switch envelope.message {
         case let .records(records):
             let stored = await self.ingestInOrder(records, epoch: envelope.epoch)
+            // how late the watch's loops arrive: the Live Activity and the screens show them only from then
+            let newestLoop = records.filter { if case .determination = $0.kind { return true } else { return false } }
+                .map(\.date).max()
+            if let newestLoop {
+                debug(.watch, "Untethered: \(records.count) record(s) in, the newest loop \(Int(Date().timeIntervalSince(newestLoop))) s old")
+                self.endLoopWait(timedOut: false)
+            }
             // acknowledged as soon as stored, so the watch's backlog stays small while it loops
             if let replyHandler,
                let payload = try? UntetheredEnvelope(epoch: envelope.epoch, message: .recordsStored(stored)).payload()
@@ -1437,6 +1447,39 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
             clearHandbackAsked()
         }
         Task { await scheduleLinkedOverrideCheck() }
+    }
+
+    /// In watch mode the watch loops on the same reading seconds after the phone got it, and its loop comes queued:
+    /// delivered only while Trio runs (as the ownership answer, 9 November). The phone went back to sleep first and
+    /// took the loop at its next reading, 5 minutes late, so the Live Activity and Trio's screens showed the loop
+    /// before (9 December, first tester: the Live Activity "often outdated"). After each of the phone's own readings
+    /// Trio keeps running up to 30 s, until the watch's records come in.
+    static let watchLoopWait: TimeInterval = 30
+
+    @MainActor private func holdForWatchLoop() {
+        guard state.session.phase == .active, loopWaitTask == .invalid,
+              let own = PhoneOwnGlucose.newest, Date().timeIntervalSince(own) < 60
+        else { return }
+        let task = UIApplication.shared.beginBackgroundTask(withName: "Untethered watch loop") { [weak self] in
+            self?.endLoopWait(timedOut: true)
+        }
+        guard task != .invalid else { return }
+        loopWaitTask = task
+        loopWaitSince = Date()
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.watchLoopWait) { [weak self] in
+            guard let self, self.loopWaitTask == task else { return }
+            self.endLoopWait(timedOut: true)
+        }
+    }
+
+    @MainActor private func endLoopWait(timedOut: Bool) {
+        guard loopWaitTask != .invalid else { return }
+        if timedOut, let since = loopWaitSince {
+            debug(.watch, "Untethered: no loop from the watch within \(Int(Date().timeIntervalSince(since))) s of the reading")
+        }
+        UIApplication.shared.endBackgroundTask(loopWaitTask)
+        loopWaitTask = .invalid
+        loopWaitSince = nil
     }
 
     @MainActor private func endStartWait() {
