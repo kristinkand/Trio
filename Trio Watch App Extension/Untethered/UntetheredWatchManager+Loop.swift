@@ -415,6 +415,7 @@ extension UntetheredWatchManager {
             )
             sentTemp = true
             tempDoneAt = Date()
+            notePodConnectionRun(pump, since: tempLinkAt, doneAt: tempDoneAt, for: "temp basal")
         }
         // as the phone: no SMB on top of a bolus still running, e.g. the meal bolus just started
         if data.grant?.dosingMode == dosingMode, let units = determination.units, units > 0,
@@ -432,10 +433,12 @@ extension UntetheredWatchManager {
                 return true
             }
             smbLeftAt = nil
+            let smbLinkAt = Date()
             await freshPodLink(pump, for: "SMB")
             guard !loopHoldExpired else { throw UntetheredWatchError.noBackgroundTime }
             guard mayDose else { throw UntetheredWatchError.noPump }
             try await pump.enactBolus(units: units.nearestDouble, automatic: true)
+            notePodConnectionRun(pump, since: smbLinkAt, doneAt: Date(), for: "SMB")
             return true
         }
         if !sentTemp { await readPodAheadOfNextWake(pump) }
@@ -489,12 +492,63 @@ extension UntetheredWatchManager {
     /// Trio's links near 200 (c221). The next wake can still extend it.
     private func tempAlreadyRunning(_ rate: Double, pump: PumpManager) -> Bool {
         guard WKApplication.shared().applicationState != .active, !isKeptAwake,
-              case let .tempBasal(dose) = pump.status.basalDeliveryState,
-              dose.endDate.timeIntervalSinceNow >= 15 * 60, abs(dose.unitsPerHour - rate) < 0.001
+              case let .tempBasal(dose) = pump.status.basalDeliveryState
         else { return false }
-        let left = Int(dose.endDate.timeIntervalSinceNow / 60)
-        Task { await WatchLogger.shared.log("⌚️ Untethered: temp \(rate) U/h already running (\(left) min left), not sent again", force: true) }
+        let left = dose.endDate.timeIntervalSinceNow
+        let difference = abs(dose.unitsPerHour - rate)
+        let same = difference < 0.001 && left >= 15 * 60
+        // c305: one pod step (0.05 U/h) off, both above zero, at least 10 minutes left: kept too. A temp change was
+        // most of the pod connections that counted toward the watchOS limit (9–10 December, first tester: 57 of the
+        // 120 wakes with a temp change ran past it, 15 of the 99 without; the pod was blocked at 03:24 after about
+        // 38 hours of watch mode on it). A zero temp, or one to or from zero, always goes.
+        let close = difference < 0.1 && rate > 0 && dose.unitsPerHour > 0 && left >= 10 * 60
+        guard same || close else { return false }
+        let minutes = Int(left / 60)
+        let what = same ? "already running" : String(format: "close to the %.2f U/h running", dose.unitsPerHour)
+        Task { await WatchLogger.shared.log("⌚️ Untethered: temp \(rate) U/h \(what) (\(minutes) min left), not sent", force: true) }
         return true
+    }
+
+    /// c305: the watch's own estimate of the watchOS count that blocks Trio from a pod at 200. watchOS counts per pod,
+    /// across runs of Trio (watch sysdiagnoses, 1–10 December), each pod message that comes more than about 6 s after
+    /// the pod connection came up, one per 0.08–0.16 s (9 December: 7.0 s → 6, 6.5 s → 2, 6.6 s → 3, 6.0 s → 0).
+    static let podCountStartsAfter: TimeInterval = 6.0
+    static let podCountPerSecond = 8.0
+    static let podCountWarnAt = 140
+    private static let podCountKey = "untethered.podCountEstimate"
+
+    private func notePodConnectionRun(_ pump: PumpManager, since linkAt: Date?, doneAt: Date?, for what: String) {
+        guard WKApplication.shared().applicationState != .active, !isKeptAwake,
+              let linkAt, let doneAt, let connected = podConnectedAt, connected >= linkAt, connected <= doneAt,
+              let pod = watchPumpExpiresAt(pump)
+        else { return }
+        let ran = doneAt.timeIntervalSince(connected)
+        let over = ran - Self.podCountStartsAfter
+        guard over > 0 else { return }
+        let added = max(1, Int((over * Self.podCountPerSecond).rounded(.up)))
+        let key = String(Int(pod.timeIntervalSince1970))
+        let defaults = UserDefaults.standard
+        var counts = (defaults.dictionary(forKey: Self.podCountKey) as? [String: Int]) ?? [:]
+        // only the current pod is kept
+        let before = counts[key] ?? 0
+        counts = [key: before + added]
+        defaults.set(counts, forKey: Self.podCountKey)
+        let total = before + added
+        Task {
+            await WatchLogger.shared.log(
+                String(format: "⌚️ Untethered: the %@'s pod connection ran %.1f s, about %d more toward the watchOS limit; this pod about %d of 200", what, ran, added, total),
+                force: true
+            )
+        }
+        if before < Self.podCountWarnAt, total >= Self.podCountWarnAt {
+            notify(
+                id: "untethered.podCountHigh",
+                title: String(localized: "Watch Mode Near Its Limit on This Pod"),
+                body: String(
+                    localized: "watchOS blocks Trio from a pod after too many long pod connections in the background, and this pod is getting close. Hand the pump back to the iPhone before a long stretch, such as the night. The next pod starts again from zero."
+                )
+            )
+        }
     }
 
     /// Test (20 November, first tester): a background wake that sends the pod nothing skips the pod read (its data
