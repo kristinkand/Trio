@@ -849,7 +849,9 @@ import WidgetKit
         .sorted { $0.date < $1.date }
     }
 
-    func session(_: WCSession, didFinish _: WCSessionUserInfoTransfer, error: (any Error)?) {
+    func session(_: WCSession, didFinish transfer: WCSessionUserInfoTransfer, error: (any Error)?) {
+        // c307: a batch the watch replaced itself (c304) isn't a failure
+        if WCCancelledTransfers.take(transfer) { return }
         if let error = error {
             WatchLogger.shared.warning(.connectivity, "User info transfer to the phone failed", error: error)
             // untethered history among it would otherwise wait for the phone's next sync request
