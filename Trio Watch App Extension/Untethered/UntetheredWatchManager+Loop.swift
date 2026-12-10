@@ -550,7 +550,7 @@ extension UntetheredWatchManager {
     private func notePodConnectionRun(_ pump: PumpManager, since linkAt: Date?, doneAt: Date?, for what: String) {
         guard WKApplication.shared().applicationState != .active, !isKeptAwake,
               let linkAt, let doneAt, let connected = podConnectedAt, connected >= linkAt, connected <= doneAt,
-              let pod = (pump as? OmniPumpManager)?.state.podState?.address
+              let activated = (pump as? OmniPumpManager)?.state.podState?.activatedAt
         else { return }
         let ran = doneAt.timeIntervalSince(connected)
         let over = ran - Self.podCountStartsAfter
@@ -559,8 +559,8 @@ extension UntetheredWatchManager {
         // c306: a restart of the watch clears watchOS's count (10 December, first tester: the pod blocked since 03:24
         // linked again after the restart), so the key holds the boot too. c307 (Claude's review): the pod's address
         // and the kernel's boot time, which stay put (the expiry moves with each status, and the uptime leaves out
-        // the watch's sleep)
-        let key = "\(pod)-\(Self.bootTime)"
+        // the watch's sleep). c307b: the pod's activation time, not its address, which OmnipodKit keeps internal
+        let key = "\(Int(activated.timeIntervalSince1970))-\(Self.bootTime)"
         let defaults = UserDefaults.standard
         var counts = (defaults.dictionary(forKey: Self.podCountKey) as? [String: Int]) ?? [:]
         // only the current pod is kept
