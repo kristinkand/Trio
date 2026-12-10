@@ -479,7 +479,8 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
     private static let readinessMaxAge: TimeInterval = 6 * 60 * 60
     /// c306: a watch app that reads the sensor wakes at every reading and asks for the watch state; this long without
     /// a word from it, with the iPhone near the sensor, it isn't running.
-    private static let watchAppQuietFor: TimeInterval = 30 * 60
+    /// c307 (Claude's review): 90 minutes, not 30: in the background, outside watch mode, the watch app sends little.
+    private static let watchAppQuietFor: TimeInterval = 90 * 60
     /// Time for the watch to get the new pod's copy and answer, and for the user to open Trio on it.
     private static let readinessNoticeAfter: TimeInterval = 15 * 60
     private static let readinessNoticeEvery: TimeInterval = 2 * 60 * 60
