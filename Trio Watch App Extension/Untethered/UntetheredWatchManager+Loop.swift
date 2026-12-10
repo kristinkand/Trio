@@ -265,6 +265,19 @@ extension UntetheredWatchManager {
     @MainActor func uploadToNightscout(_ loop: (determination: Determination, enactedAt: Date?)?, grant: UntetheredGrant) async {
         guard !WCSession.default.isReachable, await UntetheredNightscoutUploader.shared.isConfigured else { return }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
+        // c308: the watch's battery in its own status too, while the phone's setting for it is on
+        var battery: (percent: Int, charging: Bool, at: Date)?
+        if WatchState.shared.watchBatteryToNightscout {
+            let device = WKInterfaceDevice.current()
+            if !device.isBatteryMonitoringEnabled { device.isBatteryMonitoringEnabled = true }
+            if device.batteryLevel >= 0 {
+                battery = (
+                    Int((device.batteryLevel * 100).rounded()),
+                    device.batteryState == .charging || device.batteryState == .full,
+                    Date()
+                )
+            }
+        }
         let status = loop.flatMap { loop in
             try? UntetheredNightscout.deviceStatus(
                 determination: loop.determination,
@@ -273,7 +286,8 @@ extension UntetheredWatchManager {
                 units: grant.units,
                 bolusIncrement: grant.preferences.bolusIncrement,
                 dosingMode: grant.dosingMode.rawValue,
-                version: version
+                version: version,
+                watchBattery: battery
             )
         }
         // the session's own doses and carbs: the phone's copy uploaded them before the start

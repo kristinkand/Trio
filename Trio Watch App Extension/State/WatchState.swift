@@ -1760,6 +1760,9 @@ extension WatchState {
         WCTransfers.run {
             let session = WCSession.default
             for transfer in session.outstandingUserInfoTransfers where transfer.userInfo[WatchMessageKeys.watchBattery] != nil {
+                // c308: a replaced report isn't a failed transfer (c307's `WCCancelledTransfers`): it requeued all
+                // the watch-mode history and resent the log lines
+                WCCancelledTransfers.mark(transfer)
                 transfer.cancel()
             }
             session.transferUserInfo([
