@@ -148,11 +148,14 @@ extension UntetheredWatchManager {
                 let key = UntetheredRecord.determinationKey(determination.deliverAt ?? now)
                 let epoch = self.data.session.epoch
                 func record(enactedAt: Date?) {
+                    // c306: a temp kept because it was one pod step off (c305) is recorded at the rate that runs
+                    var recorded = determination
+                    if enactedAt != nil, let kept = self.keptTempRate { recorded.rate = Decimal(kept) }
                     self.store.record(
-                        UntetheredRecord(key: key, date: now, kind: .determination(determination, enactedAt: enactedAt)),
+                        UntetheredRecord(key: key, date: now, kind: .determination(recorded, enactedAt: enactedAt)),
                         epoch: epoch
                     )
-                    forNightscout = (determination, enactedAt)
+                    forNightscout = (recorded, enactedAt)
                 }
                 func looped() {
                     self.store.update {
@@ -393,6 +396,7 @@ extension UntetheredWatchManager {
         // a pod command watchOS can freeze half-way is what leaves the pod link stuck (2026-10-19 08:09,
         // 2026-10-20 02:25 and 12:11): none starts once the loop has no background time left
         guard !loopHoldExpired else { throw UntetheredWatchError.noBackgroundTime }
+        keptTempRate = nil
         var sentTemp = false
         var tempLinkAt: Date?
         var tempDoneAt: Date?
@@ -464,6 +468,18 @@ extension UntetheredWatchManager {
         omnipod.releaseLink()
         // the disconnect goes through before the command dials again (a connect during a cancel can be lost)
         try? await Task.sleep(nanoseconds: 800_000_000)
+        // c306: and the sensor's link is closed first, up to 3 s more: a pod login with the sensor's link still open
+        // took over 2.5 s 31 times in 223, with it closed never (0 of 22; 9–10 December, first tester), and a slow
+        // login pushes the command past the ~6 s after which watchOS counts
+        var waited = 0
+        while waited < 30, watchCGMIsConnected(cgmManager), !loopHoldExpired {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            waited += 1
+        }
+        if waited > 0 {
+            let open = watchCGMIsConnected(cgmManager)
+            Task { await WatchLogger.shared.log(String(format: "⌚️ Untethered: the %@ waited %.1f s for the sensor's link to close%@", what, Double(waited) / 10, open ? " (still open)" : ""), force: true) }
+        }
         Task { await WatchLogger.shared.log("⌚️ Untethered: fresh pod connection for the \(what)", force: true) }
     }
 
@@ -479,7 +495,9 @@ extension UntetheredWatchManager {
               smbLeftAt.map({ Date().timeIntervalSince($0) > 8 * 60 }) ?? true
         else { return nil }
         let ran = doneAt.timeIntervalSince(connected)
-        return ran > 4.5 ? ran : nil
+        // c306: 5.5 s (was 4.5): watchOS starts counting about 6 s after the connection came up (9 December: 6.0 s
+        // added nothing, 6.5 s added 2), and 8 SMBs in 18 hours waited a reading for connections of 4.5–6 s
+        return ran > 5.5 ? ran : nil
     }
 
     /// EJM0's idea (EJM0/Trio a418bdc): in a background wake, a temp at the rate already running with at least 15
@@ -499,6 +517,7 @@ extension UntetheredWatchManager {
         // 38 hours of watch mode on it). A zero temp, or one to or from zero, always goes.
         let close = difference < 0.1 && rate > 0 && dose.unitsPerHour > 0 && left >= 10 * 60
         guard same || close else { return false }
+        if close { keptTempRate = dose.unitsPerHour }
         let minutes = Int(left / 60)
         let what = same ? "already running" : String(format: "close to the %.2f U/h running", dose.unitsPerHour)
         Task { await WatchLogger.shared.log("⌚️ Untethered: temp \(rate) U/h \(what) (\(minutes) min left), not sent", force: true) }
@@ -522,7 +541,10 @@ extension UntetheredWatchManager {
         let over = ran - Self.podCountStartsAfter
         guard over > 0 else { return }
         let added = max(1, Int((over * Self.podCountPerSecond).rounded(.up)))
-        let key = String(Int(pod.timeIntervalSince1970))
+        // c306: a restart of the watch clears watchOS's count (10 December, first tester: the pod blocked since 03:24
+        // linked again after the restart), so the key holds the boot too
+        let boot = Int(Date().addingTimeInterval(-ProcessInfo.processInfo.systemUptime).timeIntervalSince1970 / 600)
+        let key = "\(Int(pod.timeIntervalSince1970))-\(boot)"
         let defaults = UserDefaults.standard
         var counts = (defaults.dictionary(forKey: Self.podCountKey) as? [String: Int]) ?? [:]
         // only the current pod is kept
@@ -541,7 +563,7 @@ extension UntetheredWatchManager {
                 id: "untethered.podCountHigh",
                 title: String(localized: "Watch Mode Near Its Limit on This Pod"),
                 body: String(
-                    localized: "watchOS blocks Trio from a pod after too many long pod connections in the background, and this pod is getting close. Hand the pump back to the iPhone before a long stretch, such as the night. The next pod starts again from zero."
+                    localized: "watchOS blocks Trio from a pod after too many long pod connections in the background, and this pod is getting close. Hand the pump back to the iPhone before a long stretch, such as the night, or restart the watch: a restart starts the count again."
                 )
             )
         }
@@ -2370,42 +2392,19 @@ extension UntetheredWatchManager: CGMManagerDelegate {
             )
         }
         guard data.session.phase == .active else { return }
-        let defaults = UserDefaults.standard
-        let askedAt = defaults.object(forKey: Self.forceQuitAskedAtKey) as? Date
-        let askedPID = defaults.integer(forKey: Self.forceQuitAskedPIDKey)
-        if let askedAt, now.timeIntervalSince(askedAt) < Self.forceQuitAskedWithin, askedPID != 0, askedPID != pid {
-            // the force quit was done, and the new run is cut all the same: the watch's own state
-            defaults.removeObject(forKey: Self.forceQuitAskedAtKey)
-            defaults.removeObject(forKey: Self.forceQuitAskedPIDKey)
-            guard restartWatchNoticeAt.map({ now.timeIntervalSince($0) > Self.restartWatchRepeat }) ?? true else { return }
-            restartWatchNoticeAt = now
-            Task {
-                await WatchLogger.shared.log(
-                    "⌚️ Untethered: the cuts go on in a new run of Trio (pid \(pid); the force quit was asked in pid \(askedPID) at \(askedAt.formatted(date: .omitted, time: .standard))): the watch's state, asking for a restart of the watch",
-                    force: true
-                )
-            }
-            notify(
-                id: Self.restartWatchID,
-                title: String(localized: "Restart the Watch"),
-                body: String(
-                    localized: "Bluetooth on the watch keeps cutting the pod's link right after it connects, while Trio is in the background. A restart of the watch clears this: hold the side button, then Power Off, and turn it on again. Open Trio afterwards. Until then, opening Trio gets the pod through."
-                ),
-                asksForAction: true
-            )
-            return
-        }
-        // asked in this run already: once
-        if let askedAt, askedPID == pid, now.timeIntervalSince(askedAt) < Self.forceQuitAskedWithin { return }
-        defaults.set(now, forKey: Self.forceQuitAskedAtKey)
-        defaults.set(pid, forKey: Self.forceQuitAskedPIDKey)
-        forceQuitThroughLogged = false
-        Task { await WatchLogger.shared.log("⌚️ Untethered: asking for a force quit of Trio (pid \(pid))", force: true) }
+        // c306: watchOS's block, not Trio's run (sysdiagnose of 10 December: "ThirdParty App Connection Limit
+        // exceeded"; three relaunches of Trio didn't clear it, a restart of the watch did). The iPhone takes the pump
+        // now rather than after 15 minutes without a loop, and the notice asks for a restart.
+        let minutes = loopReference.map { Int(now.timeIntervalSince($0) / 60) } ?? 0
+        requestHandback(minutes: minutes, reason: .podStall, now: now)
+        guard restartWatchNoticeAt.map({ now.timeIntervalSince($0) > Self.restartWatchRepeat }) ?? true else { return }
+        restartWatchNoticeAt = now
+        Task { await WatchLogger.shared.log("⌚️ Untethered: watchOS blocks the pod's links (pid \(pid)): the iPhone asked to take the pump, a restart of the watch asked for", force: true) }
         notify(
-            id: Self.forceQuitID,
-            title: String(localized: "Force Quit Trio on the Watch"),
+            id: Self.restartWatchID,
+            title: String(localized: "Restart the Watch"),
             body: String(
-                localized: "Bluetooth on the watch keeps cutting the pod's link right after it connects, while Trio is in the background. Testing: take a sysdiagnose first if you can. Then open Trio, hold the side button until the power screen, then hold the Digital Crown until Trio closes. It starts again by itself. Until then, opening Trio gets the pod through."
+                localized: "watchOS is blocking Trio's link to the pod after too many long pod connections in the background. The iPhone takes the pump back. A restart of the watch clears the block: hold the side button, then Power Off, and turn it on again. Then open Trio on the watch near the sensor until a reading shows, and start watch mode again. A force quit of Trio doesn't clear it."
             ),
             asksForAction: true
         )

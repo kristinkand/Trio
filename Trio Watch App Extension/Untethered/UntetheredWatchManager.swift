@@ -98,6 +98,8 @@ import WatchKit
     @ObservationIgnored var podConnectedAt: Date?
     /// When an SMB was last left for the next reading after a long temp connection (c225): only once in a row.
     @ObservationIgnored var smbLeftAt: Date?
+    /// c306: this loop kept a temp one pod step off its determination's rate (c305): the rate that runs.
+    @ObservationIgnored var keptTempRate: Double?
     /// A treatment came in while a loop ran; its determination follows.
     @ObservationIgnored var isDeterminationPending = false
     /// A mode changed while a loop ran; its constrained determination and enactment follow.
@@ -1431,6 +1433,8 @@ import WatchKit
         // new-pod notice, and nothing showed whether it was tapped
         Task { await WatchLogger.shared.log("⌚️ Untethered: Start Untethered tapped on the watch", force: true) }
         if let reason = versionMismatch ?? Self.batteryTooLow ?? Self.sensorNotPaired {
+            // c306: the refusal in the log too
+            Task { await WatchLogger.shared.log("⌚️ Untethered: start refused: \(reason)", force: true) }
             setError(reason)
             return
         }
