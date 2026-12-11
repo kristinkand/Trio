@@ -2817,6 +2817,28 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
             }
         case .podEnded:
             UntetheredGate.update { $0.podEndedOnWatch = true }
+            // The watch hands back itself only while the phone is reachable; this record comes through the queued
+            // transfer too, so the phone asks for the pump at once (queued for the watch's next wake if it's out of
+            // reach): without a pod the watch can't loop, and the phone pairs the next one. After the records are
+            // stored, as a tap on Hand Back.
+            Task { @MainActor [weak self] in
+                guard let self, self.state.session.phase == .active, self.state.session.epoch == epoch,
+                      !UntetheredGate.isLocked
+                else { return }
+                info(.watch, "Untethered: the watch ended the pod, asking for the pump back")
+                let content = UNMutableNotificationContent()
+                content.title = String(localized: "Pod Ended on the Watch")
+                content.body = String(
+                    localized: "The iPhone takes the pump back now. Pair a new pod on the iPhone."
+                )
+                content.sound = .default
+                content.interruptionLevel = .timeSensitive
+                UNUserNotificationCenter.current().add(
+                    UNNotificationRequest(identifier: "UntetheredPhoneManager.podEndedOnWatch", content: content, trigger: nil),
+                    withCompletionHandler: nil
+                )
+                await self.end()
+            }
         case let .pumpStatus(status):
             UntetheredGate.update { if ($0.watchPump?.date ?? .distantPast) < status.date { $0.watchPump = status } }
         case let .loopCompleted(date):
