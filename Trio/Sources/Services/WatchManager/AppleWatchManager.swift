@@ -19,12 +19,17 @@ enum WatchAppPresence {
     /// Anything from the watch app this recent counts as the app being there.
     static let trustFor: TimeInterval = 3 * 60 * 60
     private static let key = "WatchAppPresence.lastHeard"
+    /// Only around the copy in memory, never around the write to UserDefaults: that write tells its observers at
+    /// once, SwiftUI's among them, which wait for a screen update while the screen's readiness waited for this lock
+    /// (11 December, 16:21: the watch connection's thread held it while writing, the main thread waited to read
+    /// `lastHeard` for the readiness list, and iOS ended Trio as stuck).
     private static let lock = NSLock()
+    private static var cached: Double?
 
     static func heardFromWatch() {
-        lock.lock()
-        defer { lock.unlock() }
-        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key)
+        let now = Date().timeIntervalSince1970
+        lock.withLock { cached = now }
+        UserDefaults.standard.set(now, forKey: key)
         // the watch spoke: a "No Word From the Watch" booked ahead for this silence isn't said
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [UntetheredPhoneManager.watchSilentID])
         // the connection is back: its notice no longer stands
@@ -32,9 +37,11 @@ enum WatchAppPresence {
     }
 
     static var lastHeard: Date? {
-        lock.lock()
-        defer { lock.unlock() }
-        let seconds = UserDefaults.standard.double(forKey: key)
+        let seconds = lock.withLock { cached } ?? {
+            let saved = UserDefaults.standard.double(forKey: key)
+            lock.withLock { if cached == nil { cached = saved } }
+            return saved
+        }()
         return seconds > 0 ? Date(timeIntervalSince1970: seconds) : nil
     }
 
