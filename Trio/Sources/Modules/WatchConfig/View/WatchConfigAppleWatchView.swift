@@ -398,7 +398,10 @@ struct WatchConfigAppleWatchView: BaseView {
                         .foregroundStyle(Color.accentColor)
                     }
                 ).listRowBackground(Color.chart)
+            }
 
+            // also for a G7 the watch reads directly: there the upload is the only setting of the watch's own readings
+            if state.cgmSharesWithWatch || state.watchReadsG7Directly {
                 Section(
                     footer: Text(
                         "When your iPhone stops getting readings, your watch sends its own readings to Nightscout, so your followers still see them.\n\nYour watch needs internet for this, through your iPhone, Wi-Fi or cellular. Without it, the watch sends the readings later, up to one day after they were taken."

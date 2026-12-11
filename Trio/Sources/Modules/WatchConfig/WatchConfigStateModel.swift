@@ -1,5 +1,6 @@
 import Combine
 import ConnectIQ
+import G7SensorKit
 import LoopKit
 import SwiftUI
 
@@ -27,6 +28,8 @@ extension WatchConfig {
         @Published var cgmSharesWithWatch = false
         @Published var cgmName = ""
         @Published var watchReadsSensor = false
+        /// The watch reads a directly paired G7 itself (on this branch without a Read on Apple Watch toggle).
+        @Published var watchReadsG7Directly = false
         @Published var uploadWatchReadingsToNightscout = false
         @Published var complicationCornerValue: WatchComplicationValue = WatchComplicationDefaults.cornerValue
         @Published var complicationSecondaryValue: WatchComplicationValue = WatchComplicationDefaults.secondaryValue
@@ -82,6 +85,8 @@ extension WatchConfig {
             cgmSharesWithWatch = false
             cgmName = cgm?.localizedTitle ?? ""
             watchReadsSensor = (cgm as? DeviceConfigurationSharing)?.isConfigurationSharingEnabled ?? false
+            watchReadsG7Directly = (cgm as? G7CGMManager)
+                .map { $0.state.sessionMode == .direct && $0.state.sensorID != nil } ?? false
         }
 
         static func previewRingStops(for settings: TrioSettings) -> [ComplicationRingStop] {
