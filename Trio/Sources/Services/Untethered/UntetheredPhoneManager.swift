@@ -1613,6 +1613,9 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
     /// The commit tells the watch to take the released pump; one lost in a reachability flicker left the watch waiting
     /// and the phone taking the pump back after the lease (2026-10-20 06:20). Sent again every few seconds while the
     /// phone waits for the takeover, and never in the lease's last 30 s, so a late one can't meet the phone's take-back.
+    /// c309: the session whose commit already went as a complication transfer.
+    private var commitWokenEpoch: Int?
+
     private func retryCommit(_ message: UntetheredMessage, epoch: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             guard let self, self.state.session.phase == .starting, self.state.session.epoch == epoch,
@@ -1700,6 +1703,20 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         default: break
         }
         if case .prepare = message { pendingPrepare = (message, epoch) }
+        // c309: a commit that can't go now also goes once as a complication transfer, which wakes a sleeping watch
+        // app (11 December, second tester: the phone's pod work took 16 s, the watch's screen went off meanwhile, and
+        // 26 commits in 80 s found it unreachable until the start ran out). A late one is harmless: the watch takes
+        // a commit only while its start for that session is still on.
+        if case .commit = message, !session.isReachable, commitWokenEpoch != epoch,
+           session.isComplicationEnabled, session.remainingComplicationUserInfoTransfers > 0
+        {
+            commitWokenEpoch = epoch
+            session.transferCurrentComplicationUserInfo(payload)
+            debug(
+                .watch,
+                "Untethered: commit also sent as a complication transfer (\(session.remainingComplicationUserInfoTransfers) left today)"
+            )
+        }
         guard session.isReachable else {
             if case .prepare = message {
                 DispatchQueue.main.async { self.retryPrepare(message, epoch: epoch, why: "not reachable") }
