@@ -795,6 +795,17 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
             dictionary[WatchMessageKeys.lastLoopDate] = lastLoopDate.timeIntervalSince1970
         }
         dictionary[WatchMessageKeys.watchBatteryToNightscout] = state.watchBatteryToNightscout
+        // c309: the iPhone's battery, so the watch's own Nightscout status carries it too (11 December, second
+        // tester: in watch mode the watch uploads the loop's status itself, and the iPhone's battery went missing)
+        let device = UIDevice.current
+        if !device.isBatteryMonitoringEnabled { device.isBatteryMonitoringEnabled = true }
+        if device.batteryLevel >= 0 {
+            dictionary[WatchMessageKeys.phoneBattery] = [
+                "percent": Int((device.batteryLevel * 100).rounded()),
+                "charging": device.batteryState == .charging || device.batteryState == .full,
+                "date": Date().timeIntervalSince1970
+            ]
+        }
         dictionary[WatchMessageKeys.watchSensorConfiguration] = state.watchSensorConfiguration
         dictionary[WatchMessageKeys.watchReadsSensor] = state.watchReadsSensor
         dictionary[WatchMessageKeys.watchNightscout] = state.watchNightscout?.dictionary ?? [String: String]()
