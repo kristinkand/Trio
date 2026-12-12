@@ -18,6 +18,13 @@ import WatchKit
     @ObservationIgnored private var swap: Task<Void, Never>?
     /// A pairing's Bluetooth bond never finished (the app was in the background); the kit retracts it on a reading.
     @ObservationIgnored private var pairingUnfinished = false
+    /// The sensor refuses the watch's encrypted link (CBError 15, "Failed to encrypt") over and over: watchOS keeps a
+    /// Bluetooth pairing the sensor no longer has (a pairing request missed), retries it on every connect, and never
+    /// asks again. Only forgetting the DXCM device in the watch's Bluetooth settings clears it; apps can't
+    /// (12 December: refused from 09:16 to 09:39, paired at the first try after the device was forgotten).
+    @ObservationIgnored private var encryptionRefusals: [Date] = []
+    @ObservationIgnored private var bluetoothPairingBroken = false
+    private static let brokenPairingNoticeID = "WatchCGMHost.forgetSensorInBluetooth"
     /// c310: a sensor the watch has no key for, waiting until Trio is in front: watchOS shows the sensor's pairing
     /// request only to an app in front, and a pairing nobody confirms leaves the sensor refusing every connection
     /// ("Failed to encrypt", 11 December 12:39 and 13:44: the setting turned on with Trio in the background).
@@ -276,7 +283,9 @@ import WatchKit
 
     private func updateStatus() {
         isReadingDirectly = cgmManager != nil
-        sensorStateText = pairingUnfinished
+        sensorStateText = bluetoothPairingBroken
+            ? String(localized: "Pairing broken: forget the DXCM device in the watch's Bluetooth settings")
+            : pairingUnfinished
             ? String(localized: "Pairing: keep Trio open at the next reading")
             : cgmManager?.watchSensorStateText
         sensorNote = cgmManager?.watchSensorNote
@@ -340,6 +349,7 @@ extension WatchCGMHost: CGMManagerDelegate {
         MainActor.assumeIsolated {
             switch readingResult {
             case let .newData(samples):
+                noteEncryptionWorks()
                 let live = samples.filter { !$0.isBackfill && !$0.wasUserEntered }.map(\.date)
                 noteLive(live)
                 let readings = Self.readings(from: samples)
@@ -417,6 +427,11 @@ extension WatchCGMHost: CGMManagerDelegate {
         // also in the plain log the iPhone's log export carries, as watch mode's "Device:" lines are
         Task { await WatchLogger.shared.log("⌚️ Reader: \(type) \(message)") }
         completion?(nil)
+        if type == .error, message.contains("CBErrorDomain Code=15") {
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.noteEncryptionRefused() } }
+        } else if type == .connection, message.hasPrefix("Bonded") || message.hasPrefix("Already authenticated") {
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.noteEncryptionWorks() } }
+        }
         DispatchQueue.main.async {
             MainActor.assumeIsolated { self.appendLog("\(type): \(message)") }
         }
@@ -425,6 +440,36 @@ extension WatchCGMHost: CGMManagerDelegate {
         DispatchQueue.main.async {
             MainActor.assumeIsolated { self.noteLink(afterLog: message) }
         }
+    }
+
+    private func noteEncryptionRefused() {
+        let now = Date()
+        encryptionRefusals = encryptionRefusals.filter { now.timeIntervalSince($0) < 30 * 60 } + [now]
+        guard encryptionRefusals.count >= 4, !bluetoothPairingBroken else { return }
+        bluetoothPairingBroken = true
+        WatchLogger.shared.warning(
+            .data,
+            "The sensor refused the watch's encrypted link \(encryptionRefusals.count) times in 30 min: the watch's Bluetooth pairing with it is broken; asking to forget the DXCM device"
+        )
+        let content = UNMutableNotificationContent()
+        content.title = String(localized: "Sensor Pairing Broken")
+        content.body = String(
+            localized: "The sensor refuses the watch. On the watch, open Settings › Bluetooth, tap ⓘ next to the DXCM device and choose Forget Device. Then open Trio on the watch and confirm the new pairing request."
+        )
+        content.sound = .default
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: Self.brokenPairingNoticeID, content: content, trigger: nil)
+        )
+        updateStatus()
+    }
+
+    private func noteEncryptionWorks() {
+        encryptionRefusals = []
+        guard bluetoothPairingBroken else { return }
+        bluetoothPairingBroken = false
+        WatchLogger.shared.info(.data, "The sensor accepts the watch's encrypted link again")
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.brokenPairingNoticeID])
+        updateStatus()
     }
 
     private func noteLink(afterLog message: String) {
