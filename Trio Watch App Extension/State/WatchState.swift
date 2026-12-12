@@ -441,7 +441,7 @@ import WidgetKit
     )
 
     /// Debounce only in the foreground.
-    private var isAppActive = false
+    private(set) var isAppActive = false
 
     /// A flag to tell the UI we’re still updating.
     var showSyncingAnimation: Bool = false
