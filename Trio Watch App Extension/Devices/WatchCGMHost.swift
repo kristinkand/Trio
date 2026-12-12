@@ -1,5 +1,6 @@
 import Foundation
 import LoopKit
+import UserNotifications
 import WatchKit
 
 /// Reads the phone's CGM directly while the phone shares its configuration (the CGM's Read on Apple Watch setting):
@@ -17,6 +18,10 @@ import WatchKit
     @ObservationIgnored private var swap: Task<Void, Never>?
     /// A pairing's Bluetooth bond never finished (the app was in the background); the kit retracts it on a reading.
     @ObservationIgnored private var pairingUnfinished = false
+    /// A new sensor's pairing waits until Trio is in front: watchOS shows the system's pairing request only to the app
+    /// in front, and one missed leaves the sensor refusing the watch ("Failed to encrypt") until it pairs again.
+    @ObservationIgnored private var pairingWaitsForFront: SharedDeviceConfiguration?
+    private static let pairingNoticeID = "WatchCGMHost.openToPair"
 
     /// For the glucose bubble.
     private(set) var isReadingDirectly = false
@@ -52,6 +57,7 @@ import WatchKit
               let raw = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let configuration = SharedDeviceConfiguration(rawValue: raw)
         else {
+            dropPairingWait()
             if cgmManager != nil {
                 WatchLogger.shared.info(.data, "The phone stopped sharing its CGM; letting go of the sensor")
                 swap = Task {
@@ -67,6 +73,12 @@ import WatchKit
             recheckAcquisition()
             return
         }
+        // already waiting for Trio in front to pair this sensor
+        if let waiting = pairingWaitsForFront, waiting.managerIdentifier == configuration.managerIdentifier,
+           NSDictionary(dictionary: waiting.state).isEqual(to: configuration.state)
+        {
+            return
+        }
         if cgmManager != nil {
             WatchLogger.shared.info(.data, "The phone's CGM changed (a new sensor or code): building the watch's manager again")
         }
@@ -74,9 +86,35 @@ import WatchKit
         // old never powered on, so the watch stopped acquiring until relaunched.
         swap = Task {
             await remove()
-            build(from: configuration)
+            if WKApplication.shared().applicationState == .active {
+                dropPairingWait()
+                build(from: configuration)
+            } else {
+                waitForFrontToPair(configuration)
+            }
             swap = nil
         }
+    }
+
+    private func waitForFrontToPair(_ configuration: SharedDeviceConfiguration) {
+        pairingWaitsForFront = configuration
+        WatchLogger.shared.info(.data, "The sensor needs pairing with the watch: waiting until Trio is opened on the watch")
+        let content = UNMutableNotificationContent()
+        content.title = String(localized: "Open Trio to Pair the Sensor")
+        content.body = String(
+            localized: "Open Trio on the watch near the sensor and keep it open: the sensor's pairing request comes within 5 minutes. Confirm it so the watch can read the sensor."
+        )
+        content.sound = .default
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: Self.pairingNoticeID, content: content, trigger: nil)
+        )
+    }
+
+    private func dropPairingWait() {
+        guard pairingWaitsForFront != nil else { return }
+        pairingWaitsForFront = nil
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [Self.pairingNoticeID])
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.pairingNoticeID])
     }
 
     private func build(from configuration: SharedDeviceConfiguration) {
@@ -93,6 +131,12 @@ import WatchKit
     /// Any wake that is not the sensor's own. The G7 resumes scanning from here, which is the
     /// same check its own launch and power-on run.
     func recheckAcquisition() {
+        if let waiting = pairingWaitsForFront, swap == nil, WKApplication.shared().applicationState == .active {
+            WatchLogger.shared.info(.data, "Trio is in front: the sensor's pairing starts now; keep this screen open for its request")
+            dropPairingWait()
+            build(from: waiting)
+            return
+        }
         cgmManager?.fetchNewDataIfNeeded { _ in }
     }
 
