@@ -21,7 +21,6 @@ extension WatchConfig {
         @Published var watchGlanceLayout: WatchGlanceLayout = .standard
         @Published var watchGlanceEnabled = true
         @Published var untetheredModeWatch = true
-        @Published var untetheredTintHomeWatch = true
         @Published var nightscoutUploadWatch = false
         @Published var watchUsageMode: WatchUsageMode = .companion
         @Published var useCriticalAlertsWatch = false
@@ -77,7 +76,6 @@ extension WatchConfig {
             subscribeSetting(\.watchGlanceLayout, on: $watchGlanceLayout) { watchGlanceLayout = $0 }
             subscribeSetting(\.watchGlanceEnabled, on: $watchGlanceEnabled) { watchGlanceEnabled = $0 }
             subscribeSetting(\.untetheredModeWatch, on: $untetheredModeWatch) { untetheredModeWatch = $0 }
-            subscribeSetting(\.untetheredTintHomeWatch, on: $untetheredTintHomeWatch) { untetheredTintHomeWatch = $0 }
             subscribeSetting(\.nightscoutUploadWatch, on: $nightscoutUploadWatch) { nightscoutUploadWatch = $0 }
             subscribeSetting(\.watchUsageMode, on: $watchUsageMode) { watchUsageMode = $0 }
             subscribeSetting(\.useCriticalAlertsWatch, on: $useCriticalAlertsWatch) { useCriticalAlertsWatch = $0 }

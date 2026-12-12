@@ -196,13 +196,7 @@ extension Home {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 bottomControls()
             }
-            .background {
-                ZStack {
-                    appState.trioBackgroundColor(for: colorScheme)
-                    UntetheredHomeTint(manager: resolver.resolve(UntetheredPhoneManager.self)!)
-                }
-                .ignoresSafeArea()
-            }
+            .background(appState.trioBackgroundColor(for: colorScheme))
             .onReceive(
                 resolver.resolve(AlertPermissionsChecker.self)!.$notificationsDisabled,
                 perform: {

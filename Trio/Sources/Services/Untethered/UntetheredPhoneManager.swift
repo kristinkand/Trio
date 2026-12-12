@@ -1915,8 +1915,6 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         settings.untetheredModeWatch && settings.allowUntetheredStartWithoutPhoneWatch
     }
 
-    /// The home screen is tinted while the watch has the pump (Settings › Apple Watch).
-    var tintsHomeScreen: Bool { isWatchInCharge && settingsManager.settings.untetheredTintHomeWatch }
 
     @MainActor private func preflight() throws {
         guard isEnabled else {
