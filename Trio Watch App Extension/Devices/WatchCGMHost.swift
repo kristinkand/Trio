@@ -22,6 +22,12 @@ import WatchKit
     /// request only to an app in front, and a pairing nobody confirms leaves the sensor refusing every connection
     /// ("Failed to encrypt", 11 December 12:39 and 13:44: the setting turned on with Trio in the background).
     @ObservationIgnored private var pairingWaitsForFront: SharedDeviceConfiguration?
+    /// Trio's screen is up. The scene's phase, not only the app's state: on 12 December the app's state still read
+    /// active 5 s after the scene went to the background (wrist lowered), and the pairing started unseen.
+    private static var trioIsInFront: Bool {
+        WatchState.shared.isAppActive && WKApplication.shared().applicationState == .active
+    }
+
     private static let pairingNoticeID = "WatchCGMHost.openToPair"
     /// Watch mode has the sensor: it borrowed this manager, or built its own. Nothing is built or swapped until it
     /// gives the manager back: one central under the kit's restore identifier, one connection in the watch slot.
@@ -148,7 +154,7 @@ import WatchKit
             WatchLogger.shared.info(.data, "CGM manager built with the watch's own key for this sensor")
         }
         // c310: a new pairing only with Trio in front
-        if known == nil, WKApplication.shared().applicationState != .active {
+        if known == nil, !Self.trioIsInFront {
             waitForFrontToPair(configuration)
             return
         }
@@ -167,7 +173,7 @@ import WatchKit
     /// same check its own launch and power-on run.
     func recheckAcquisition() {
         // c310: Trio in front: a pairing that waited for it starts now
-        if let waiting = pairingWaitsForFront, swap == nil, !isLent, WKApplication.shared().applicationState == .active {
+        if let waiting = pairingWaitsForFront, swap == nil, !isLent, Self.trioIsInFront {
             WatchLogger.shared.info(.data, "Trio is in front: the sensor's pairing starts now; keep this screen open for its request")
             build(from: waiting)
             return
