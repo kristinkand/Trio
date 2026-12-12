@@ -21,6 +21,12 @@ import WatchKit
     /// A new sensor's pairing waits until Trio is in front: watchOS shows the system's pairing request only to the app
     /// in front, and one missed leaves the sensor refusing the watch ("Failed to encrypt") until it pairs again.
     @ObservationIgnored private var pairingWaitsForFront: SharedDeviceConfiguration?
+    /// Trio's screen is up. The scene's phase, not only the app's state: on 12 December the app's state still read
+    /// active 5 s after the scene went to the background (wrist lowered), and the pairing started unseen.
+    private static var trioIsInFront: Bool {
+        WatchState.shared.isAppActive && WKApplication.shared().applicationState == .active
+    }
+
     private static let pairingNoticeID = "WatchCGMHost.openToPair"
 
     /// For the glucose bubble.
@@ -86,7 +92,7 @@ import WatchKit
         // old never powered on, so the watch stopped acquiring until relaunched.
         swap = Task {
             await remove()
-            if WKApplication.shared().applicationState == .active {
+            if Self.trioIsInFront {
                 dropPairingWait()
                 build(from: configuration)
             } else {
@@ -131,7 +137,7 @@ import WatchKit
     /// Any wake that is not the sensor's own. The G7 resumes scanning from here, which is the
     /// same check its own launch and power-on run.
     func recheckAcquisition() {
-        if let waiting = pairingWaitsForFront, swap == nil, WKApplication.shared().applicationState == .active {
+        if let waiting = pairingWaitsForFront, swap == nil, Self.trioIsInFront {
             WatchLogger.shared.info(.data, "Trio is in front: the sensor's pairing starts now; keep this screen open for its request")
             dropPairingWait()
             build(from: waiting)
