@@ -3,19 +3,77 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
+/// The audio calls that can block (session activation, player start/stop).
+/// `CriticalAlertAudioPlayer` only calls them on its serial audio queue.
+protocol CriticalAlertAudioEngine: AnyObject, Sendable {
+    func activateSession() throws
+    /// Returns the sound's length in seconds.
+    func startLoopingPlayback(of url: URL) throws -> TimeInterval
+    func stopPlayback()
+    func deactivateSession()
+}
+
+enum CriticalAlertAudioEngineError: Error {
+    case playbackDidNotStart
+}
+
+/// Only used from `CriticalAlertAudioPlayer`'s serial audio queue, hence `@unchecked Sendable`.
+final class SystemCriticalAlertAudioEngine: CriticalAlertAudioEngine, @unchecked Sendable {
+    private var player: AVAudioPlayer?
+
+    func activateSession() throws {
+        let session = AVAudioSession.sharedInstance()
+        // .playback ignores the silent switch and Focus modes. Must be
+        // mixable: iOS refuses to activate a non-mixable session from
+        // the background (AVAudioSessionErrorCodeCannotInterruptOthers,
+        // 560557684 "Session activation failed"). .duckOthers +
+        // .mixWithOthers ducks/mixes our alarm over other audio instead
+        // of failing outright. Mixable .playback still plays at full
+        // volume when nothing else is active and still bypasses the
+        // silent switch.
+        try session.setCategory(.playback, mode: .default, options: [.duckOthers, .mixWithOthers])
+        try session.setActive(true, options: [])
+    }
+
+    func startLoopingPlayback(of url: URL) throws -> TimeInterval {
+        let p = try AVAudioPlayer(contentsOf: url)
+        p.numberOfLoops = -1
+        p.volume = 1.0
+        p.prepareToPlay()
+        guard p.play() else { throw CriticalAlertAudioEngineError.playbackDidNotStart }
+        player = p
+        return p.duration
+    }
+
+    func stopPlayback() {
+        player?.stop()
+        player = nil
+    }
+
+    func deactivateSession() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+    }
+}
+
 @MainActor
 final class CriticalAlertAudioPlayer {
-    private var player: AVAudioPlayer?
+    private let engine: CriticalAlertAudioEngine
+    /// Serial, so a `stop()` always runs after the `play()` before it.
+    private let audioQueue: DispatchQueue
+    private let fallbackStopInterval: TimeInterval
     private var stopTimer: Timer?
     private var vibrationTimer: Timer?
+    /// Bumped by `play()` and `stop()` so stale audio-queue results are ignored.
+    private var generation = 0
+    private var audioRequested = false
+    private var audioStartPending = false
+    private var audioStarted = false
     private var volumeObservation: NSKeyValueObservation?
     private var onVolumeButtonPressed: (() -> Void)?
     private var hasTriggeredVolumeSnooze = false
-    /// Counts the playbacks, so a delayed start of the button observation never attaches to a later one.
-    private var playback = 0
 
     private let vibrationInterval: TimeInterval = 2.0
-    /// After the booster's change, before a volume change counts as a button press: its KVO arrives a little later.
+    /// How long after the booster's own volume change the volume buttons start to snooze.
     private static let observationDelay: TimeInterval = 0.5
     /// System volume floor for critical alarms. The alarm has to be audible
     /// with the ringer down, but forcing 100% wakes the whole household and
@@ -24,7 +82,17 @@ final class CriticalAlertAudioPlayer {
     private let minimumSystemVolume: Float = 0.5
     private let volumeBooster = SystemVolumeBooster()
 
-    var isPlaying: Bool { player?.isPlaying ?? false }
+    var isPlaying: Bool { audioStarted }
+
+    init(
+        engine: CriticalAlertAudioEngine = SystemCriticalAlertAudioEngine(),
+        audioQueue: DispatchQueue = DispatchQueue(label: "org.nightscout.Trio.CriticalAlertAudio", qos: .userInteractive),
+        fallbackStopInterval: TimeInterval = CriticalAlertAudioPlayer.minBurstDuration
+    ) {
+        self.engine = engine
+        self.audioQueue = audioQueue
+        self.fallbackStopInterval = fallbackStopInterval
+    }
 
     /// Shortest an alarm rings. A floor, not a cap: whole passes of the sound
     /// run until it is reached, so a short tone repeats and a long one plays
@@ -61,75 +129,105 @@ final class CriticalAlertAudioPlayer {
     /// `handleAcknowledgement` in `BaseTrioAlertManager` can end it sooner.
     /// `.playback` audio session gives the app a privileged background state
     /// so the alarm plays even if the user has the screen locked.
-    ///
-    /// - Parameter onVolumeButtonPressed: Invoked (once per playback, on the
-    ///   main thread) if a hardware volume-button press is detected while
-    ///   this alarm is sounding — see `startVolumeButtonObservation`.
+    /// - Parameter onVolumeButtonPressed: called once when a volume button is pressed while the alarm plays
+    ///   (snoozes the alarm).
     func play(soundNamed soundName: String = "critical.caf", onVolumeButtonPressed: (() -> Void)? = nil) {
         stop()
-
+        generation &+= 1
+        let playGeneration = generation
         self.onVolumeButtonPressed = onVolumeButtonPressed
         hasTriggeredVolumeSnooze = false
+
         startVibration()
         // Bounds vibration if the audio setup below fails; re-armed to the
         // sound's burst length once it is known.
-        scheduleStop(after: Self.minBurstDuration)
+        scheduleStop(after: fallbackStopInterval)
 
         guard let url = Self.soundURL(named: soundName) else {
             error(.alerts, "Critical alert sound \(soundName) and fallback sound missing, audio fallback unavailable")
             return
         }
 
-        do {
-            let session = AVAudioSession.sharedInstance()
-            // .playback ignores the silent switch and Focus modes. Must be
-            // mixable: iOS refuses to activate a non-mixable session from
-            // the background (AVAudioSessionErrorCodeCannotInterruptOthers,
-            // 560557684 "Session activation failed"). .duckOthers +
-            // .mixWithOthers ducks/mixes our alarm over other audio instead
-            // of failing outright. Mixable .playback still plays at full
-            // volume when nothing else is active and still bypasses the
-            // silent switch.
-            try session.setCategory(.playback, mode: .default, options: [.duckOthers, .mixWithOthers])
-            try session.setActive(true, options: [])
+        audioRequested = true
+        audioStartPending = true
+        let engine = self.engine
+        audioQueue.async { [weak self] in
+            do {
+                try engine.activateSession()
+            } catch let sessionError {
+                error(.alerts, "Critical alert audio playback failed", error: sessionError)
+                Task { @MainActor in
+                    self?.audioStartFinished(generation: playGeneration, sessionActive: false, soundDuration: nil)
+                }
+                return
+            }
+
+            var soundDuration: TimeInterval?
+            do {
+                soundDuration = try engine.startLoopingPlayback(of: url)
+            } catch CriticalAlertAudioEngineError.playbackDidNotStart {
+                error(.alerts, "Critical alert audio did not start for \(url.lastPathComponent)")
+                engine.deactivateSession()
+            } catch let playbackError {
+                error(.alerts, "Critical alert audio playback failed", error: playbackError)
+            }
+            let startedDuration = soundDuration
+            Task { @MainActor in
+                self?.audioStartFinished(generation: playGeneration, sessionActive: true, soundDuration: startedDuration)
+            }
+        }
+    }
+
+    private func audioStartFinished(generation: Int, sessionActive: Bool, soundDuration: TimeInterval?) {
+        guard generation == self.generation else { return }
+        audioStartPending = false
+        if sessionActive {
             // The button observation starts only once the booster's own change is in: the booster moves the system
             // volume a moment after the alarm starts, which read as a button press and snoozed the alarm at once
             // (31 October, 04:08:31 and 14:03:38: forecasted-low alarms snoozed 50 and 70 ms after they began).
-            playback &+= 1
-            let current = playback
             volumeBooster.boost(to: minimumSystemVolume) { [weak self] in
                 DispatchQueue.main.asyncAfter(deadline: .now() + Self.observationDelay) { [weak self] in
-                    guard let self, current == self.playback, self.player != nil else { return }
-                    self.startVolumeButtonObservation(session: session)
+                    MainActor.assumeIsolated {
+                        guard let self, generation == self.generation, self.audioRequested else { return }
+                        self.startVolumeButtonObservation(session: AVAudioSession.sharedInstance())
+                    }
                 }
             }
-
-            let p = try AVAudioPlayer(contentsOf: url)
-            p.numberOfLoops = -1
-            p.volume = 1.0
-            p.prepareToPlay()
-            guard p.play() else {
-                error(.alerts, "Critical alert audio did not start for \(url.lastPathComponent)")
-                try? session.setActive(false, options: [.notifyOthersOnDeactivation])
-                return
-            }
-            player = p
-            let burst = Self.burstDuration(forSoundOfDuration: p.duration)
-            scheduleStop(after: burst)
-            info(
-                .alerts,
-                "Critical alert audio started, sound length \(String(format: "%.2f", p.duration)) s, burst \(String(format: "%.2f", burst)) s"
-            )
-        } catch let playbackError {
-            error(.alerts, "Critical alert audio playback failed", error: playbackError)
         }
+        guard let soundDuration else {
+            // Audio failed: let vibration run out on the stop timer, if still armed.
+            if stopTimer == nil { stop() }
+            return
+        }
+        audioStarted = true
+        let burst = Self.burstDuration(forSoundOfDuration: soundDuration)
+        scheduleStop(after: burst)
+        info(
+            .alerts,
+            "Critical alert audio started, sound length \(String(format: "%.2f", soundDuration)) s, burst \(String(format: "%.2f", burst)) s"
+        )
     }
 
     private func scheduleStop(after interval: TimeInterval) {
         stopTimer?.invalidate()
-        stopTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
-            Task { @MainActor in self?.stop() }
+        stopTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] timer in
+            // Handle synchronously so a replaced timer can't stop the new burst.
+            MainActor.assumeIsolated {
+                guard let self, timer === self.stopTimer else { return }
+                self.stopTimerFired()
+            }
         }
+    }
+
+    private func stopTimerFired() {
+        stopTimer = nil
+        guard audioStartPending else {
+            stop()
+            return
+        }
+        // Audio is still starting: end vibration, and let `audioStartFinished` arm the burst.
+        vibrationTimer?.invalidate()
+        vibrationTimer = nil
     }
 
     private func startVibration() {
@@ -139,26 +237,12 @@ final class CriticalAlertAudioPlayer {
         }
     }
 
-    /// Lets the user snooze the currently-sounding alarm with a hardware
-    /// volume button instead of unlocking the phone and opening Trio.
-    /// `AVAudioSession.outputVolume` only delivers KVO changes to an app
-    /// holding an active audio session, so this observation is only ever
-    /// live while our own critical audio is actually playing — it's torn
-    /// down again in `stop()`.
-    ///
-    /// Two caveats worth knowing: `SystemVolumeBooster` already pushes the
-    /// system volume to max the moment this alarm starts, so a volume-UP
-    /// press has no headroom left to register a change — in practice only
-    /// volume-DOWN reliably triggers this. And there's no public API to
-    /// intercept the button without also moving the real system volume, so
-    /// the press will audibly/visibly change it as a side effect.
     private func startVolumeButtonObservation(session: AVAudioSession) {
         let start = session.outputVolume
         volumeObservation = session.observe(\.outputVolume, options: [.new]) { [weak self] _, change in
-            // only a change from the volume the alarm settled at is a press
             guard let new = change.newValue, abs(new - start) > 0.001 else { return }
             DispatchQueue.main.async {
-                self?.handleVolumeButtonPress()
+                MainActor.assumeIsolated { self?.handleVolumeButtonPress() }
             }
         }
     }
@@ -172,10 +256,12 @@ final class CriticalAlertAudioPlayer {
 
     /// Stop playback if any. Safe to call when not playing.
     func stop() {
-        playback &+= 1
-        guard player != nil || stopTimer != nil || vibrationTimer != nil else { return }
-        player?.stop()
-        player = nil
+        guard audioRequested || stopTimer != nil || vibrationTimer != nil else { return }
+        generation &+= 1
+        let wasAudioRequested = audioRequested
+        audioRequested = false
+        audioStartPending = false
+        audioStarted = false
         stopTimer?.invalidate()
         stopTimer = nil
         vibrationTimer?.invalidate()
@@ -184,7 +270,13 @@ final class CriticalAlertAudioPlayer {
         volumeObservation = nil
         onVolumeButtonPressed = nil
         volumeBooster.restore()
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        if wasAudioRequested {
+            let engine = self.engine
+            audioQueue.async {
+                engine.stopPlayback()
+                engine.deactivateSession()
+            }
+        }
         debug(.alerts, "Critical alert audio stopped")
     }
 }
@@ -210,8 +302,7 @@ final class CriticalAlertAudioPlayer {
     private var targetVolume: Float?
     private var generation = 0
 
-    /// - Parameter done: called once the volume is where it stays (raised, or left as it was), not for a boost a
-    ///   later one replaced
+    /// `done` runs once the booster's own change is in (or at once when there is nothing to change).
     func boost(to target: Float, done: @escaping () -> Void = {}) {
         guard let window = Self.activeWindow() else { return done() }
         attach(to: window)
