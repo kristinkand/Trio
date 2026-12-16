@@ -52,6 +52,41 @@ extension BolusCalculatorConfig {
                 )
 
                 SettingInputSection(
+                    decimalValue: $decimalPlaceholder,
+                    booleanValue: $state.bolusFromOrefPrediction,
+                    shouldDisplayHint: $shouldDisplayHint,
+                    selectedVerboseHint: Binding(
+                        get: { selectedVerboseHint },
+                        set: {
+                            selectedVerboseHint = $0.map { AnyView($0) }
+                            hintLabel = String(localized: "Calculate From oref's Prediction")
+                        }
+                    ),
+                    units: state.units,
+                    type: .boolean,
+                    label: String(localized: "Calculate From oref's Prediction"),
+                    miniHint: String(
+                        localized: "Recommend from oref's eventual glucose, so a meal still absorbing isn't counted twice."
+                    ),
+                    verboseHint:
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Default: OFF").bold()
+                        Text(
+                            "Normally the calculator adds up the current glucose, its trend over the last 15 minutes, the carbs on board and the new carbs, and subtracts the insulin on board."
+                        )
+                        Text(
+                            "On a second helping, the first meal is then counted twice: once in the rising glucose and its trend, and again in the carbs on board, while its insulin is subtracted only once. The recommendation comes out too high."
+                        )
+                        Text(
+                            "With this option on, the calculator starts from oref's eventual glucose instead: it already holds the current glucose, the trend, the insulin and the carbs on board, each once. Only the new carbs are added: (eventual glucose − target) ÷ ISF + new carbs ÷ CR."
+                        )
+                        Text(
+                            "Either way, the calculation details show both results, so you can compare them before you rely on this option. Recommended Bolus Percentage, Reduced Bolus, Super Bolus and the limits apply as before."
+                        )
+                    }
+                )
+
+                SettingInputSection(
                     decimalValue: $state.fattyMealFactor,
                     booleanValue: $state.fattyMeals,
                     shouldDisplayHint: $shouldDisplayHint,

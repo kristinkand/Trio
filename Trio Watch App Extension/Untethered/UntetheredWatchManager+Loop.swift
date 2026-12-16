@@ -778,7 +778,11 @@ extension UntetheredWatchManager {
             maxIOB: grant.preferences.clamped(for: grant.dosingMode).maxIOB,
             maxCOB: grant.preferences.maxCOB,
             minPredBG: minPredBG,
-            lastLoopDate: data.lastLoopDate ?? .distantPast
+            lastLoopDate: data.lastLoopDate ?? .distantPast,
+            // c330: oref's eventual BG from the same determination, as the phone's calculator reads it
+            eventualBG: determination?.eventualBG.map { Decimal($0) } ?? 0,
+            orefCob: determination?.cob.map { $0.rounded(scale: 0, roundingMode: .down) },
+            useOrefPrediction: settings.fromOrefPrediction ?? false
         )
         // as `APSManager.roundBolus`: the pump's increment, never above max bolus
         let maxBolus = Decimal(pump.roundToSupportedBolusVolume(units: grant.pumpSettings.maxBolus.nearestDouble))

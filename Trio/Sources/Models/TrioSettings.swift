@@ -107,6 +107,8 @@ struct TrioSettings: JSON, Equatable, Encodable {
     var fattyMealFactor: Decimal = 0.7
     var sweetMeals: Bool = false
     var sweetMealFactor: Decimal = 1
+    /// c330: the bolus calculator works from oref's eventual BG instead of the current BG and trend
+    var bolusFromOrefPrediction: Bool = false
     var mealTimeReminderEnabled: Bool = false
     var mealTimeReminderPresets: [Decimal] = [15, 30]
     var displayPresets: Bool = true
@@ -293,6 +295,10 @@ extension TrioSettings: Decodable {
 
         if let sweetMealFactor = try? container.decode(Decimal.self, forKey: .sweetMealFactor) {
             settings.sweetMealFactor = sweetMealFactor
+        }
+
+        if let bolusFromOrefPrediction = try? container.decode(Bool.self, forKey: .bolusFromOrefPrediction) {
+            settings.bolusFromOrefPrediction = bolusFromOrefPrediction
         }
 
         if let mealTimeReminderEnabled = try? container.decode(Bool.self, forKey: .mealTimeReminderEnabled) {

@@ -426,6 +426,8 @@ struct UntetheredBolusCalculatorSettings: Codable, Equatable {
     let fattyMealFactor: Decimal
     let sweetMeals: Bool
     let sweetMealFactor: Decimal
+    /// c330: calculate from oref's prediction; nil from a phone before c330
+    var fromOrefPrediction: Bool? = nil
 }
 
 /// One message on the wire: LZFSE-compressed JSON under a single WatchConnectivity key.

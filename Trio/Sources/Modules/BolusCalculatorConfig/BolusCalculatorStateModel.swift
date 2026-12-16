@@ -7,6 +7,7 @@ extension BolusCalculatorConfig {
         @Published var units: GlucoseUnits = .mgdL
         @Published var overrideFactor: Decimal = 0
         @Published var fattyMeals: Bool = false
+        @Published var bolusFromOrefPrediction: Bool = false
         @Published var fattyMealFactor: Decimal = 0
         @Published var sweetMeals: Bool = false
         @Published var sweetMealFactor: Decimal = 0
@@ -28,6 +29,7 @@ extension BolusCalculatorConfig {
 
             subscribeSetting(\.overrideFactor, on: $overrideFactor) { overrideFactor = $0 }
             subscribeSetting(\.fattyMeals, on: $fattyMeals) { fattyMeals = $0 }
+            subscribeSetting(\.bolusFromOrefPrediction, on: $bolusFromOrefPrediction) { bolusFromOrefPrediction = $0 }
             subscribeSetting(\.displayPresets, on: $displayPresets) { displayPresets = $0 }
             subscribeSetting(\.showMealTime, on: $showMealTime) { showMealTime = $0 }
             subscribeSetting(\.showMealNote, on: $showMealNote) { showMealNote = $0 }
