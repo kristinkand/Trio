@@ -930,7 +930,23 @@ extension UntetheredWatchManager {
         }
         func refuse(_ reason: String) {
             answer(false, reason)
-            notify(id: Self.notificationPrefix + "remote", title: String(localized: "Remote Command Refused"), body: reason)
+            // c329: says what didn't happen, time-sensitive so it buzzes and stays, and for an entry from the
+            // iPhone's own screens (made by the person with the watch) what to do. On 15 December (third tester) a
+            // meal bolus from the iPhone's bolus screen reached the watch 129 s late, was refused, and "Remote
+            // Command Refused" went by unnoticed until the meal was entered again 15 minutes later.
+            let hasBolus = (treatment.bolus ?? 0) > 0
+            let hasMeal = (treatment.carbs ?? 0) > 0 || (treatment.fat ?? 0) > 0 || (treatment.protein ?? 0) > 0
+            let title: String
+            switch (hasMeal, hasBolus) {
+            case (true, true): title = String(localized: "Meal and Bolus Not Done")
+            case (true, false): title = String(localized: "Meal Not Logged")
+            case (false, true): title = String(localized: "Bolus Not Given")
+            default: title = String(localized: "Remote Command Refused")
+            }
+            let body = treatment.validFor != nil
+                ? reason + " " + String(localized: "Enter it again on the watch.")
+                : reason
+            notify(id: Self.notificationPrefix + "remote", title: title, body: body, asksForAction: true)
         }
         guard data.session.phase == .active, epoch == data.session.epoch, !isFinalizing, pumpManager != nil,
               let grant = data.grant
