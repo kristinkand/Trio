@@ -101,8 +101,6 @@ import WatchKit
     /// The heart-rate offer (c230): since when the heart rate has stayed at or above its rate, and when it was last made.
     @ObservationIgnored var activityHighSince: Date?
     @ObservationIgnored var activityOfferedAt: Date?
-    /// When an SMB was last left for the next reading after a long temp connection (c225): only once in a row.
-    @ObservationIgnored var smbLeftAt: Date?
     /// c306: this loop kept a temp one pod step off its determination's rate (c305): the rate that runs, and its
     /// minutes left.
     @ObservationIgnored var keptTemp: (rate: Double, minutesLeft: Int)?
