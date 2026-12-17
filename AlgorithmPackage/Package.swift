@@ -89,6 +89,11 @@ let package = Package(
                 "Sources/Models/WatchMessageKeys.swift",
                 "Sources/Services/BolusCalculator/BolusCalculator.swift",
                 "Sources/APS/GlucoseSmoothing.swift",
+                // c335: the UKF that GlucoseSmoothing.swift uses; the app target compiles the same files (module
+                // GlucoseSmoothingCore, no import), so the package does too
+                "GlucoseSmoothingCore/GlucoseBucketing.swift",
+                "GlucoseSmoothingCore/InMemoryGlucoseValue.swift",
+                "GlucoseSmoothingCore/UnscentedKalmanFilter.swift",
                 "Sources/APS/Storage/TDDCalculator.swift",
                 "Sources/APS/Storage/ScheduledBasalInference.swift",
                 "BoostV5Core"
