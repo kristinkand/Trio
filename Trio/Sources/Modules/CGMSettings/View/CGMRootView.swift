@@ -174,7 +174,7 @@ extension CGMSettings {
                         Text("Default: OFF").bold()
 
                         Text(
-                            "This feature applies Adaptive Smoothing to your CGM readings to reduce noise and make them easier to read. It estimates both your glucose level and how fast it's changing, learns how noisy your sensor is and adjusts automatically, follows genuine fast moves while rejecting one-off spikes, and guards against suspected sensor-compression lows."
+                            "This feature applies Adaptive Smoothing, a Kalman filter ported from AndroidAPS (AAPS), to your CGM readings to reduce noise. It estimates both your glucose level and how fast it is changing, and it learns how noisy your sensor is and adjusts to it, so it follows genuine fast moves while rejecting one-off spikes."
                         )
 
                         Text(

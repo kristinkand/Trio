@@ -2750,7 +2750,7 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         {
             let context = CoreDataStack.shared.newTaskContext()
             context.name = "untetheredSmoothing"
-            await fetchGlucoseManager.exponentialSmoothingGlucose(context: context)
+            await fetchGlucoseManager.applyGlucoseSmoothing(context: context)
         }
         return records.filter { applied[$0.key]?.id == $0.id }.map(\.id)
     }

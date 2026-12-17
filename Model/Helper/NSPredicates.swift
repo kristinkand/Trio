@@ -10,10 +10,9 @@ extension Date {
         Calendar.current.date(byAdding: .minute, value: -1440, to: Date())!
     }
 
-    /// 34 hours ago — matches the window AndroidAPS feeds its glucose smoother (24h + 10h "max DIA",
-    /// see LoadBgDataWorker). Used by the Adaptive Smoothing fetch so Trio smooths the same period.
+    /// 34 hours ago: the period AndroidAPS smooths (24 h + 10 h maximum DIA).
     static var thirtyFourHoursAgo: Date {
-        Calendar.current.date(byAdding: .hour, value: -34, to: Date())!
+        Date().addingTimeInterval(-34 * 3600)
     }
 
     static var oneDayAgo: Date {
@@ -83,12 +82,7 @@ extension NSPredicate {
         NSPredicate(format: "date <= %@", Date.glucoseFutureLimit as NSDate)
     }
 
-    static var predicateForOneDayAgoInMinutes: NSPredicate {
-        let date = Date.oneDayAgoInMinutes
-        return NSPredicate(format: "date >= %@", date as NSDate)
-    }
-
-    /// 34-hour window for the Adaptive Smoothing fetch (matches AndroidAPS's smoother input period).
+    /// The glucose smoothing fetch window.
     static var predicateForThirtyFourHoursAgo: NSPredicate {
         let date = Date.thirtyFourHoursAgo
         return NSPredicate(format: "date >= %@", date as NSDate)
