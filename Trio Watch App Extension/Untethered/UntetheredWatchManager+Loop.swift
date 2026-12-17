@@ -198,6 +198,7 @@ extension UntetheredWatchManager {
                                 ),
                                 epoch: self.data.session.epoch
                             )
+                            self.sendLoopHeartbeat(at: now, determination: determination)
                         }
                     } catch {
                         record(enactedAt: nil)
@@ -396,6 +397,23 @@ extension UntetheredWatchManager {
             $0.tddHours = UntetheredTDDHour.inWindow($0.tddHours, now: now)
         }
         store.record(UntetheredRecord(key: UntetheredRecord.tddKey(now), date: now, kind: .tdd(row)), epoch: data.session.epoch)
+    }
+
+    /// c336: after each loop, its time and what it did go to the phone in the application context: only the newest is
+    /// kept, nothing queues up, and it isn't held back for the sensor's link as the history is. The phone shows the loop
+    /// at its next wake, before the records come (16 December, third tester: the watch looped every 5 min for 40 min,
+    /// and the phone, beside it, showed no loop for over 20 minutes). A few hundred bytes in a wake that runs anyway.
+    func sendLoopHeartbeat(at date: Date, determination: Determination) {
+        guard WCSession.isSupported(), WCSession.default.activationState == .activated else { return }
+        var beat: [String: Any] = ["date": date.timeIntervalSince1970, "epoch": data.session.epoch]
+        if let rate = determination.rate { beat["temp"] = NSDecimalNumber(decimal: rate).doubleValue }
+        if let units = determination.units { beat["smb"] = NSDecimalNumber(decimal: units).doubleValue }
+        if let iob = determination.iob { beat["iob"] = NSDecimalNumber(decimal: iob).doubleValue }
+        do {
+            try WatchAppContext.update(WatchMessageKeys.untetheredLoopHeartbeat, beat)
+        } catch {
+            Task { await WatchLogger.shared.log("⌚️ Untethered: loop heartbeat not handed to WatchConnectivity: \(error.localizedDescription)") }
+        }
     }
 
     /// The phone's `applyGlucoseSmoothing` over the watch's readings (c335): dev's UKF (#1302), as the phone doses
