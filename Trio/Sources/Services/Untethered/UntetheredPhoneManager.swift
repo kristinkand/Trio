@@ -290,7 +290,7 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         // c336: while the phone is open, Nightscout is asked for the watch's loop too: the phone far from the sensor
         // gets no readings to check on
         Publishers.Merge(
-            NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification).map { _ in () },
+            Foundation.NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification).map { _ in () },
             Timer.publish(every: 60, on: .main, in: .common).autoconnect().map { _ in () }
         )
         .receive(on: DispatchQueue.main)
