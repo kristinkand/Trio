@@ -2079,6 +2079,7 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
             preferences: preferences,
             dosingMode: settings.dosingMode,
             smoothGlucose: settings.smoothGlucose,
+            ukfState: settings.smoothGlucose ? GlucoseSmoothing.phoneUkfState : nil,
             units: settings.units,
             tdd: tdd,
             hasSufficientTDD: try await tddStorage.hasSufficientTDD(),
