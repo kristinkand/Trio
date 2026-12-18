@@ -429,16 +429,24 @@ extension Treatments {
                 }
             case .recommendation:
                 HStack {
-                    HStack {
-                        Text("Recommendation")
-                        Button(action: {
-                            state.showInfo.toggle()
-                        }, label: {
-                            Image(systemName: "info.circle")
-                        })
-                            .foregroundStyle(.blue)
-                            .buttonStyle(PlainButtonStyle())
-                            .accessibilityLabel(Text("About the recommendation"))
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text("Recommendation")
+                            Button(action: {
+                                state.showInfo.toggle()
+                            }, label: {
+                                Image(systemName: "info.circle")
+                            })
+                                .foregroundStyle(.blue)
+                                .buttonStyle(PlainButtonStyle())
+                                .accessibilityLabel(Text("About the recommendation"))
+                        }
+                        // which calculation the amount comes from, only with oref's prediction in play
+                        if state.orefPredictionEnabled, let source = state.recommendationSource {
+                            Text(source)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
                     Button {

@@ -72,6 +72,16 @@ extension Treatments {
         var orefNewCarbsInsulin: Decimal = 0
         var orefInsulinCalculated: Decimal = 0
         var usedOrefPrediction = false
+        /// The setting "Calculate From oref's Prediction"; with it on, the screen says which way the recommendation came.
+        var orefPredictionEnabled = false
+
+        /// Where the recommendation came from, for the bolus screen and the details' recommended card: with the setting
+        /// on, or whenever oref's number is shown for comparison. Nil for an ordinary calculator.
+        var recommendationSource: String? {
+            if usedOrefPrediction { return String(localized: "From oref's prediction") }
+            if orefPredictionEnabled { return String(localized: "From the calculator (no oref prediction)") }
+            return orefWholeCalc == nil ? nil : String(localized: "From the calculator")
+        }
         var insulinCalculated: Decimal = 0
         var dosingMode: DosingMode = .open
 
@@ -419,6 +429,7 @@ extension Treatments {
             sweetMeals = settings.settings.sweetMeals
             sweetMealFactor = settings.settings.sweetMealFactor
             mealTimeReminderEnabled = settings.settings.mealTimeReminderEnabled
+            orefPredictionEnabled = settings.settings.bolusFromOrefPrediction
             mealTimeReminderMinutes = 0
 
             mealTimeReminderPresets = TrioSettings.normalizedMealTimeReminderPresets(settings.settings.mealTimeReminderPresets)

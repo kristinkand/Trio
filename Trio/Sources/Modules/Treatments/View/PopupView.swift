@@ -1033,6 +1033,12 @@ struct PopupView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Recommended Bolus").font(.headline)
 
+                        // which of the two full boluses the amount comes from, when both were worked out
+                        if let source = state.recommendationSource {
+                            Text(source)
+                                .secondaryStyle()
+                        }
+
                         // Only show "Rounded for pump" text when rounding was applied.
                         if isRoundedForPump {
                             Text("Rounded for pump")
@@ -1064,6 +1070,7 @@ struct PopupView: View {
             .accessibilityValue(Text(
                 "\(insulinFormatter(state.insulinCalculated, .down, true)) "
                     + String(localized: "units", comment: "Insulin units, spoken")
+                    + (state.recommendationSource.map { ", " + $0 } ?? "")
             ))
         }
     }
