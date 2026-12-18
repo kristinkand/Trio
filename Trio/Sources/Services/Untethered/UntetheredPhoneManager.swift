@@ -1725,6 +1725,16 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
                 : nil
         }
         await apply(.foreignSessionDetected(startStatus))
+        // c337: a watch out of reach can't answer soon; the pod's audit at the take-back says whether it only looked
+        if state.session.isCheckingForeignSession,
+           !(WCSession.isSupported() && WCSession.default.activationState == .activated && WCSession.default.isReachable)
+        {
+            debug(
+                .watch,
+                "Untethered: the watch can't be reached for the question; reading the pod back in \(Int(UntetheredSession.foreignQueryUnreachableWait)) s unless it answers"
+            )
+            await apply(.foreignQueryUnreachable)
+        }
     }
 
     // MARK: - Transport
