@@ -119,6 +119,7 @@ extension Home {
         var glucoseFromPersistenceYesterday: [GlucoseStored] = []
         var showPreviousDayGlucose: Bool = false
         var showTrendAnimation: Bool = true
+        var christmasLook: Bool = true
         var carbsFromPersistence: [CarbEntryStored] = []
         var fpusFromPersistence: [CarbEntryStored] = []
         var determinationsFromPersistence: [OrefDetermination] = []
@@ -746,6 +747,7 @@ extension Home {
             thresholdLines = settingsManager.settings.rulerMarks
             showPreviousDayGlucose = settingsManager.settings.showPreviousDayGlucose
             showTrendAnimation = settingsManager.settings.showTrendAnimation
+            christmasLook = settingsManager.settings.christmasLook
             showCarbsRequiredBadge = settingsManager.settings.showCarbsRequiredBadge
             enableQuickPickTreatments = settingsManager.settings.enableQuickPickTreatments
             forecastDisplayType = settingsManager.settings.forecastDisplayType
@@ -1057,6 +1059,7 @@ extension Home.StateModel:
         showPreviousDayGlucose = settingsManager.settings.showPreviousDayGlucose
         Task { await updatePreviousDayGlucoseFromController() }
         showTrendAnimation = settingsManager.settings.showTrendAnimation
+        christmasLook = settingsManager.settings.christmasLook
         bolusDisplayThreshold = settingsManager.settings.bolusDisplayThreshold
         showCarbsRequiredBadge = settingsManager.settings.showCarbsRequiredBadge
         enableQuickPickTreatments = settingsManager.settings.enableQuickPickTreatments

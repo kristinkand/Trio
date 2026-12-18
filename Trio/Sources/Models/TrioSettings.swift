@@ -65,6 +65,9 @@ struct TrioSettings: JSON, Equatable, Encodable {
     /// Whether the animated trend icon (rocket/plane/UFO/parachute) shows briefly on the
     /// Home dashboard each time it's opened.
     var showTrendAnimation: Bool = true
+    /// From 1 December to 6 January: snow behind the Home screen and the glucose bubble as a Christmas tree in the
+    /// glucose's color.
+    var christmasLook: Bool = true
     var bolusDisplayThreshold: BolusDisplayThreshold = .allUnits
     var forecastDisplayType: ForecastDisplayType = .cone
     var maxCarbs: Decimal = 250
@@ -391,6 +394,10 @@ extension TrioSettings: Decodable {
 
         if let showTrendAnimation = try? container.decode(Bool.self, forKey: .showTrendAnimation) {
             settings.showTrendAnimation = showTrendAnimation
+        }
+
+        if let christmasLook = try? container.decode(Bool.self, forKey: .christmasLook) {
+            settings.christmasLook = christmasLook
         }
 
         if let bolusDisplayThreshold = try? container.decode(BolusDisplayThreshold.self, forKey: .bolusDisplayThreshold) {
