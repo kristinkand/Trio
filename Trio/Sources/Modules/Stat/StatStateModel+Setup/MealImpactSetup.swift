@@ -416,6 +416,8 @@ extension Stat.StateModel {
             lookbackStart = now.addingTimeInterval(-TimeInterval(hours: 24))
         case .week:
             lookbackStart = now.addingTimeInterval(-TimeInterval(hours: 24 * 7))
+        case .twoWeeks:
+            lookbackStart = now.addingTimeInterval(-TimeInterval(hours: 24 * 14))
         case .month:
             lookbackStart = now.addingTimeInterval(-TimeInterval(hours: 24 * 30))
         case .total:

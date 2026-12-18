@@ -131,6 +131,7 @@ extension Stat.StateModel {
         case .day: startDate = now.addingTimeInterval(-TimeInterval(hours: 24))
         case .today: startDate = Calendar.current.startOfDay(for: now)
         case .week: startDate = now.addingTimeInterval(-TimeInterval(hours: 24 * 7))
+        case .twoWeeks: startDate = now.addingTimeInterval(-TimeInterval(hours: 24 * 14))
         case .month: startDate = now.addingTimeInterval(-TimeInterval(hours: 24 * 30))
         case .total: startDate = now.addingTimeInterval(-TimeInterval(hours: 24 * 90))
         }
