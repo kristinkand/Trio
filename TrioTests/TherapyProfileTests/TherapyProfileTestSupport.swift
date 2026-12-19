@@ -4,6 +4,10 @@ import Swinject
 import Testing
 @testable import Trio
 
+// LoopKit has types with these names too; the tests mean Trio's.
+typealias TherapyProfileError = Trio.TherapyProfileError
+typealias ScheduledProfileSwitch = Trio.ScheduledProfileSwitch
+
 /// FileStorage kept in memory, encoded with the app's JSON coding.
 final class InMemoryFileStorage: FileStorage, @unchecked Sendable {
     private let lock = NSLock()
