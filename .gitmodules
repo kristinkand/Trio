@@ -1,59 +1,59 @@
 [submodule "LoopKit"]
 	path = LoopKit
-	url = https://github.com/loopandlearn/LoopKit.git
-	branch = trio-next-dev
+	url = https://github.com/LoopKit/LoopKit.git
+	branch = dev
 [submodule "dexcom-share-client-swift"]
 	path = dexcom-share-client-swift
-	url = https://github.com/loopandlearn/dexcom-share-client-swift.git
-	branch = next-dev
+	url = https://github.com/LoopKit/dexcom-share-client-swift.git
+	branch = dev
 [submodule "RileyLinkKit"]
 	path = RileyLinkKit
-	url = https://github.com/loopandlearn/RileyLinkKit
-	branch = trio-next-dev
+	url = https://github.com/LoopKit/RileyLinkKit
+	branch = dev
 [submodule "G7SensorKit"]
 	path = G7SensorKit
-	url = https://github.com/loopandlearn/G7SensorKit.git
-	branch = trio-next-dev
+	url = https://github.com/LoopKit/G7SensorKit.git
+	branch = dev
 [submodule "MinimedKit"]
 	path = MinimedKit
-	url = https://github.com/loopandlearn/MinimedKit.git
-	branch = trio-next-dev
+	url = https://github.com/LoopKit/MinimedKit.git
+	branch = dev
 [submodule "LibreTransmitter"]
 	path = LibreTransmitter
-	url = https://github.com/loopandlearn/LibreTransmitter.git
-	branch = trio-next-dev
+	url = https://github.com/LoopKit/LibreTransmitter.git
+	branch = dev
 [submodule "TidepoolService"]
 	path = TidepoolService
-	url = https://github.com/loopandlearn/TidepoolService.git
-	branch = trio-next-dev
+	url = https://github.com/LoopKit/TidepoolService.git
+	branch = dev
 [submodule "DanaKit"]
 	path = DanaKit
-	url = https://github.com/loopandlearn/DanaKit
-	branch = trio-next-dev
+	url = https://github.com/bastiaanv/DanaKit
+	branch = loop-dev
 [submodule "MedtrumKit"]
 	path = MedtrumKit
-	url = https://github.com/loopandlearn/MedtrumKit
-	branch = trio-next-dev
+	url = https://github.com/LoopKit/MedtrumKit.git
+	branch = dev
 [submodule "OmnipodKit"]
 	path = OmnipodKit
 	url = https://github.com/loopandlearn/OmnipodKit
-	branch = trio-next-dev
+	branch = next-dev
 [submodule "AccuChekKit"]
 	path = AccuChekKit
 	url = https://github.com/loopandlearn/AccuChekKit
 	branch = trio-next-dev
 [submodule "EversenseKit"]
 	path = EversenseKit
-	url = https://github.com/loopandlearn/EversenseKit
-	branch = trio-next-dev
+	url = https://github.com/LoopKit/EversenseKit.git
+	branch = dev
 [submodule "RoundWhiteDiscKit"]
 	path = RoundWhiteDiscKit
 	url = https://github.com/loopandlearn/RoundWhiteDiscKit.git
 	branch = main
 [submodule "LibreLoop"]
 	path = LibreLoop
-	url = https://github.com/loopandlearn/LibreLoop.git
-	branch = trio-next-dev
+	url = https://github.com/LoopKit/LibreLoop.git
+	branch = main
 [submodule "SyaiKit"]
 	path = SyaiKit
 	url = https://github.com/nightscout/SyaiKit
@@ -64,4 +64,4 @@
 [submodule "TandemKit"]
 	path = TandemKit
 	url = https://github.com/jwoglom/TandemKit.git
-	branch = dev
+	branch = loop-dev
