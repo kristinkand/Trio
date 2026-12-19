@@ -50,7 +50,7 @@ import WatchKit
         guard swap == nil else { return }
         guard state.watchReadsSensor, let data = state.sensorConfiguration,
               let raw = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              let configuration = SharedDeviceConfiguration(rawValue: raw)
+              let configuration = SharedPluginConfiguration(rawValue: raw)
         else {
             if cgmManager != nil {
                 WatchLogger.shared.info(.data, "The phone stopped sharing its CGM; letting go of the sensor")
@@ -79,7 +79,7 @@ import WatchKit
         }
     }
 
-    private func build(from configuration: SharedDeviceConfiguration) {
+    private func build(from configuration: SharedPluginConfiguration) {
         guard let manager = watchCGMManager(adopting: configuration, localState: nil) else {
             WatchLogger.shared.warning(.data, "The phone's CGM (\(configuration.managerIdentifier)) can't be read from the watch")
             return
@@ -97,7 +97,6 @@ import WatchKit
     }
 
     private func install(_ manager: any WatchReadableCGM) {
-        manager.delegateQueue = .main
         manager.cgmManagerDelegate = self
         cgmManager = manager
         manager.addStatusObserver(self, queue: .main)
@@ -181,11 +180,12 @@ import WatchKit
     }
 }
 
+// The manager calls these from any thread, one at a time and in order; each hops to the main actor.
 extension WatchCGMHost: CGMManagerDelegate {
-    nonisolated func startDateToFilterNewData(for _: CGMManager) -> Date? { nil }
+    nonisolated func startDateToFilterNewData(for _: CGMManager) async -> Date? { nil }
 
-    nonisolated func cgmManager(_: CGMManager, hasNew readingResult: CGMReadingResult) {
-        MainActor.assumeIsolated {
+    nonisolated func cgmManager(_: CGMManager, hasNew readingResult: CGMReadingResult) async {
+        await MainActor.run {
             switch readingResult {
             case let .newData(samples):
                 let readings = Self.readings(from: samples)
@@ -207,13 +207,13 @@ extension WatchCGMHost: CGMManagerDelegate {
         }
     }
 
-    nonisolated func cgmManager(_: CGMManager, hasNew _: [PersistedCgmEvent]) {}
+    nonisolated func cgmManager(_: CGMManager, hasNew _: [PersistedCgmEvent]) async {}
 
     /// The phone owns the sensor; a manager passed its configuration lets go when the phone stops sharing.
     nonisolated func cgmManagerWantsDeletion(_: CGMManager) async {}
 
-    nonisolated func cgmManagerDidUpdateState(_ manager: CGMManager) {
-        MainActor.assumeIsolated {
+    nonisolated func cgmManagerDidUpdateState(_ manager: CGMManager) async {
+        await MainActor.run {
             guard let cgmManager, manager === cgmManager else { return }
             save(cgmManager)
             updateStatus()
@@ -225,9 +225,12 @@ extension WatchCGMHost: CGMManagerDelegate {
     }
 
     nonisolated func cgmManager(_ manager: CGMManager, didUpdate _: CGMManagerStatus) {
-        MainActor.assumeIsolated {
-            guard let cgmManager, manager === cgmManager else { return }
-            updateStatus()
+        // called on main as a status observer, and from any thread as the delegate
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                guard let cgmManager = self.cgmManager, manager === cgmManager else { return }
+                self.updateStatus()
+            }
         }
     }
 
@@ -241,7 +244,7 @@ extension WatchCGMHost: CGMManagerDelegate {
         WatchLogger.shared.debug(.data, "CGM \(type): \(message)")
         completion?(nil)
         guard type == .connection else { return }
-        // in order with the manager's other news, which comes on main
+        // the manager logs from any thread; its news reaches the host on main
         DispatchQueue.main.async {
             MainActor.assumeIsolated { self.noteLink(afterLog: message) }
         }

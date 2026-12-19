@@ -67,6 +67,15 @@ extension DispatchQueue {
         return false
     }
 
+    /// Runs `block` on this queue and returns its result, for async code whose state lives on the queue.
+    func perform<T>(_ block: @escaping () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            self.async {
+                continuation.resume(returning: block())
+            }
+        }
+    }
+
     func safeSync<T>(execute block: () throws -> T) rethrows -> T {
         try autoreleasepool {
             if self === DispatchQueue.main {

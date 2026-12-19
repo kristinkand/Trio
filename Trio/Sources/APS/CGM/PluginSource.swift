@@ -32,7 +32,6 @@ final class PluginSource: GlucoseSource {
         self.glucoseManager = glucoseManager
 
         cgmManager = glucoseManager.cgmManager
-        cgmManager?.delegateQueue = processQueue
         cgmManager?.cgmManagerDelegate = self
         // didSet doesn't fire from the defining class's own init.
         publishCGMStatus()
@@ -157,8 +156,8 @@ extension PluginSource: CGMManagerDelegate {
         await glucoseManager?.deleteGlucoseSource()
     }
 
-    func cgmManager(_: CGMManager, hasNew readingResult: CGMReadingResult) {
-        processQueue.async { [weak self] in
+    func cgmManager(_: CGMManager, hasNew readingResult: CGMReadingResult) async {
+        await processQueue.perform { [weak self] in
             guard let self = self else { return }
 
             dispatchPrecondition(condition: .onQueue(self.processQueue))
@@ -176,8 +175,8 @@ extension PluginSource: CGMManagerDelegate {
         }
     }
 
-    func cgmManager(_: LoopKit.CGMManager, hasNew events: [LoopKit.PersistedCgmEvent]) {
-        processQueue.async { [weak self] in
+    func cgmManager(_: LoopKit.CGMManager, hasNew events: [LoopKit.PersistedCgmEvent]) async {
+        await processQueue.perform { [weak self] in
             guard let self = self else { return }
 
             dispatchPrecondition(condition: .onQueue(self.processQueue))
@@ -198,14 +197,14 @@ extension PluginSource: CGMManagerDelegate {
         }
     }
 
-    func startDateToFilterNewData(for _: CGMManager) -> Date? {
-        dispatchPrecondition(condition: .onQueue(processQueue))
-
-        return glucoseStorage.lastGlucoseDate()
+    func startDateToFilterNewData(for _: CGMManager) async -> Date? {
+        await processQueue.perform {
+            self.glucoseStorage.lastGlucoseDate()
+        }
     }
 
-    func cgmManagerDidUpdateState(_ cgmManager: CGMManager) {
-        processQueue.async { [weak self] in
+    func cgmManagerDidUpdateState(_ cgmManager: CGMManager) async {
+        await processQueue.perform { [weak self] in
             guard let self = self else { return }
 
             dispatchPrecondition(condition: .onQueue(self.processQueue))
