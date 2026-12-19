@@ -1956,6 +1956,12 @@ extension UntetheredWatchManager: PumpManagerDelegate {
             Task { await WatchLogger.shared.log(look ? "⌚️ Device (look): \(message)" : "⌚️ Device: \(message)", force: look) }
         }
         DispatchQueue.main.async { self.noteSensorPairingEvent(message) }
+        // c346: a session pod manager whose Bluetooth says "unsupported" (OmnipodKit's c322 line) won't become ready
+        // while an older manager lives: the takeover searches again with a fresh one now, not after 30 s
+        if message.hasSuffix("] Bluetooth unsupported"), manager is PumpManager, isSessionPump(manager as AnyObject) {
+            let at = Date()
+            DispatchQueue.main.async { self.sessionPumpBluetoothUnsupportedAt = at }
+        }
         // the sensor's link is up: the wake's 10 s of Bluetooth start now (G7SensorKit's G7WatchAcquisition says so
         // only in its log, as the app's own G7 reader has its own copy)
         if message.hasPrefix("[g7-watch] link up") {
