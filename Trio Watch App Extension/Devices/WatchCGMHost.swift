@@ -226,9 +226,10 @@ extension WatchCGMHost: CGMManagerDelegate {
 
     nonisolated func cgmManager(_ manager: CGMManager, didUpdate _: CGMManagerStatus) {
         // called on main as a status observer, and from any thread as the delegate
+        let reporter = ObjectIdentifier(manager)
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
-                guard let cgmManager = self.cgmManager, manager === cgmManager else { return }
+                guard let cgmManager = self.cgmManager, ObjectIdentifier(cgmManager) == reporter else { return }
                 self.updateStatus()
             }
         }
