@@ -40,8 +40,8 @@
 	branch = next-dev
 [submodule "AccuChekKit"]
 	path = AccuChekKit
-	url = https://github.com/loopandlearn/AccuChekKit
-	branch = trio-next-dev
+	url = https://github.com/manu-d6s/AccuChekKit.git
+	branch = trio-loopkit-dev
 [submodule "EversenseKit"]
 	path = EversenseKit
 	url = https://github.com/LoopKit/EversenseKit.git
@@ -56,11 +56,12 @@
 	branch = main
 [submodule "SyaiKit"]
 	path = SyaiKit
-	url = https://github.com/nightscout/SyaiKit
-	branch = trio-next-dev
+	url = https://github.com/manu-d6s/SyaiKit.git
+	branch = trio-loopkit-dev
 [submodule "G6SensorKit"]
 	path = G6SensorKit
-	url = https://github.com/trioneer-dev/G6SensorKit.git
+	url = https://github.com/manu-d6s/G6SensorKit.git
+	branch = trio-loopkit-dev
 [submodule "TandemKit"]
 	path = TandemKit
 	url = https://github.com/jwoglom/TandemKit.git
