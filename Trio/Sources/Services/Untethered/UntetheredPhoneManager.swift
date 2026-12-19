@@ -3217,12 +3217,16 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
     /// Other grams or another time than the stored entry: an edit on the watch.
     private func carbEntryDiffers(_ objectID: NSManagedObjectID, from entry: CarbsEntry) async -> Bool {
         let context = CoreDataStack.shared.newTaskContext()
-        let stored: (carbs: Decimal, date: Date?)? = await context.perform {
-            (try? context.existingObject(with: objectID) as? CarbEntryStored).map { (Decimal($0.carbs), $0.date) }
+        let stored: (carbs: Decimal, fat: Decimal, protein: Decimal, date: Date?)? = await context.perform {
+            (try? context.existingObject(with: objectID) as? CarbEntryStored).map {
+                (Decimal($0.carbs), Decimal($0.fat), Decimal($0.protein), $0.date)
+            }
         }
         guard let stored else { return false }
         let date = entry.actualDate ?? entry.createdAt
-        return stored.carbs != entry.carbs || abs((stored.date ?? date).timeIntervalSince(date)) >= 1
+        // c343: fat and protein too, which a meal changed from LoopFollow can change alone
+        return stored.carbs != entry.carbs || stored.fat != (entry.fat ?? 0) || stored.protein != (entry.protein ?? 0)
+            || abs((stored.date ?? date).timeIntervalSince(date)) >= 1
     }
 
     private func carbEntryID(_ id: String?) async -> NSManagedObjectID? {

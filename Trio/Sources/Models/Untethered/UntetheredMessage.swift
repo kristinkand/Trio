@@ -76,6 +76,11 @@ struct UntetheredRemoteAdjustment: Codable, Equatable {
         /// The phone's profile (Adjustments › Profile), started until stopped, as the phone's remote control does.
         case startProfile
         case stopProfile
+        /// c343: a meal changed from LoopFollow (`edit_meal`) by the id of its entry, the watch's or one the phone
+        /// had before the session: the watch changes its copy, which reaches the phone as the watch's own edit.
+        case editMeal(id: String, carbs: Decimal, fat: Decimal, protein: Decimal, date: Date)
+        /// c343: `delete_meal`, by the id of its entry.
+        case deleteMeal(id: String)
     }
 
     let id: UUID
@@ -93,6 +98,8 @@ struct UntetheredRemoteAdjustment: Codable, Equatable {
         case .cancelTempTarget: return "cancel temp target"
         case .startProfile: return "start profile"
         case .stopProfile: return "stop profile"
+        case let .editMeal(_, carbs, fat, protein, _): return "edit meal to \(carbs) g carbs, \(fat) g fat, \(protein) g protein"
+        case .deleteMeal: return "delete meal"
         }
     }
 
