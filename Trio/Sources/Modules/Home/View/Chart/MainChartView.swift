@@ -1212,7 +1212,9 @@ struct SleighRideOverlay: View {
                 Text("🎅")
                     .font(.system(size: 11))
                     .offset(x: 1, y: -7)
+                // the emoji sleigh faces left; turned, it runs ahead of Santa like the reindeer
                 Text("🛷")
+                    .scaleEffect(x: -1, y: 1)
             }
             Text("🦌")
                 .scaleEffect(x: -1, y: 1)
