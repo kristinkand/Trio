@@ -3184,3 +3184,9 @@ enum WCCancelledTransfers {
         return ids.remove(ObjectIdentifier(transfer)) != nil
     }
 }
+
+/// LoopKit dev's SharedPluginConfiguration has no delivered total; the kit (OmnipodKit's untethered-loop-dev)
+/// puts the pod's at the copy's time into the export's state, where only this side reads it.
+extension SharedPluginConfiguration {
+    var deliveredUnits: Double? { state["deliveredUnits"] as? Double }
+}

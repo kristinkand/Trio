@@ -511,7 +511,6 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
                     let configuration = SharedPluginConfiguration(
                         managerIdentifier: export.managerIdentifier,
                         asOf: .distantPast,
-                        deliveredUnits: nil,
                         state: export.state
                     )
                     watchState.watchSensorConfiguration = try? PropertyListSerialization.data(
