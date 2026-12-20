@@ -2529,7 +2529,9 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
             let parts = UntetheredAudit.expectedDeliveryParts(
                 from: point.start,
                 to: point.end,
-                history: try await pumpHistoryStorage.getPumpHistory(),
+                history: try await pumpHistoryStorage.getPumpHistory(
+                    since: UntetheredAudit.historyStart(forSpanFrom: point.start, now: Date())
+                ),
                 basalProfile: storage.retrieve(OpenAPS.Settings.basalProfile, as: [BasalProfileEntry].self) ?? [],
                 bolusDeliveryRate: (apsManager.pumpManager as? PumpDeliveryOdometer)?.bolusDeliveryRate ?? 0
             )
