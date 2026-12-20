@@ -1584,7 +1584,20 @@ extension UntetheredWatchManager {
             isFPU: old.isFPU,
             fpuID: old.fpuID
         )
-        store.update { $0.carbs = $0.carbs.map { $0.id == id ? entry : $0 } }
+        // c350: the meal's carb equivalents move with its time, as the phone makes them again from the meal's new time
+        let family = old.isFPU ? nil : old.fpuID
+        let shift = date.timeIntervalSince(old.actualDate ?? old.createdAt)
+        store.update {
+            $0.carbs = $0.carbs.map { carbs in
+                if carbs.id == id { return entry }
+                guard let family, carbs.isFPU, carbs.fpuID == family, shift != 0 else { return carbs }
+                return CarbsEntry(
+                    id: carbs.id, createdAt: carbs.createdAt.addingTimeInterval(shift),
+                    actualDate: carbs.actualDate.map { $0.addingTimeInterval(shift) }, carbs: carbs.carbs, fat: carbs.fat,
+                    protein: carbs.protein, note: carbs.note, enteredBy: carbs.enteredBy, isFPU: carbs.isFPU, fpuID: carbs.fpuID
+                )
+            }
+        }
         store.record(
             UntetheredRecord(key: UntetheredRecord.carbsKey(id), date: date, kind: .carbs(entry)),
             epoch: data.session.epoch
@@ -1609,7 +1622,8 @@ extension UntetheredWatchManager {
             note: old.note,
             enteredBy: old.enteredBy,
             isFPU: old.isFPU,
-            fpuID: fat > 0 || protein > 0 ? (old.fpuID ?? UUID().uuidString) : nil
+            // c350: the phone sends only meals without fat or protein, before and after; the watch has no equivalents for them
+            fpuID: old.fpuID
         )
         store.update { $0.carbs = $0.carbs.map { $0.id == id ? entry : $0 } }
         store.record(
@@ -1622,7 +1636,10 @@ extension UntetheredWatchManager {
     }
 
     func deleteCarbs(id: String) {
-        store.update { $0.carbs.removeAll { $0.id == id } }
+        // c350: a meal's carb equivalents (fat and protein) go with it, as on the phone (`deleteCarbsEntryStored`,
+        // by fpuID): left behind, the watch's loop kept counting carbs that no longer exist (code review, 20 December)
+        let family = data.carbs.first(where: { $0.id == id && !$0.isFPU })?.fpuID
+        store.update { $0.carbs.removeAll { $0.id == id || (family != nil && $0.isFPU && $0.fpuID == family) } }
         store.record(
             UntetheredRecord(key: UntetheredRecord.carbsKey(id), date: Date(), kind: .carbsDeleted(id: id)),
             epoch: data.session.epoch
