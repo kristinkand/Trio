@@ -16,6 +16,8 @@ protocol FetchGlucoseManager: SourceInfoProvider {
     /// state; see `CGMSensorStateLog`. Call on every reading.
     func reportCGMSensorObservation(_ observation: CGMSensorObservation)
     func startCGMSensorSession(startedAt: Date)
+    /// Recomputes `smoothedGlucose` for the last day's readings.
+    func applyGlucoseSmoothing(context: NSManagedObjectContext) async
     var glucoseSource: GlucoseSource? { get }
     var cgmManager: CGMManagerUI? { get }
     var cgmGlucoseSourceType: CGMType { get set }
@@ -310,7 +312,7 @@ final class BaseFetchGlucoseManager: FetchGlucoseManager, Injectable {
 
     private func glucoseStoreAndHeartDecision(syncDate: Date, glucose: [BloodGlucose]) async throws {
         // calibration add if required only for sensor
-        let newGlucose = overcalibrate(entries: glucose.filter { $0.sgv != nil })
+        var newGlucose = overcalibrate(entries: glucose.filter { $0.sgv != nil })
 
         var filteredByDate: [BloodGlucose] = []
         var filtered: [BloodGlucose] = []
@@ -326,6 +328,15 @@ final class BaseFetchGlucoseManager: FetchGlucoseManager, Injectable {
             try await glucoseStorage.storeGlucose(calibrations)
         }
 
+        guard newGlucose.isNotEmpty else {
+            endBackgroundTaskSafely(&backgroundTaskID, taskName: "Glucose Store and Heartbeat Decision")
+            return
+        }
+        // before the filters: a reading the watch already sent is left out as stored, but the phone read it too
+        PhoneOwnGlucose.noteReading(newGlucose)
+
+        // a new sensor's readings from while the old one was still read stay out of the history
+        newGlucose = CGMSensorHandover.dropOverlap(newGlucose, lastStored: syncDate)
         guard newGlucose.isNotEmpty else {
             endBackgroundTaskSafely(&backgroundTaskID, taskName: "Glucose Store and Heartbeat Decision")
             return
@@ -603,5 +614,72 @@ extension BaseFetchGlucoseManager {
             values[i] = max(Decimal(s).rounded(toPlaces: 0), minimumSmoothedGlucose)
         }
         return (values, window.count, state.learnedR, state.sensorSessionId != sessionBefore)
+    }
+}
+
+/// The newest reading the phone's own CGM delivered. The phone's watch state also carries the readings it stored
+/// from the watch, so the newest one there may be the watch's own: with the phone's Bluetooth off, its state kept
+/// sending the watch's readings back, and the watch took that for the phone being back (30 October, 16:34 to 16:57).
+enum PhoneOwnGlucose {
+    private static let key = "untethered.phoneOwnGlucoseDate"
+    private static let valueKey = "untethered.phoneOwnGlucoseMgdl"
+    private static let directionKey = "untethered.phoneOwnGlucoseDirection"
+
+    static var newest: Date? {
+        UserDefaults.standard.object(forKey: key) as? Date
+    }
+
+    /// The newest reading's value and direction, sent with its date: a watch session whose own sensor link failed
+    /// loops on it instead of handing the pump back (5 November, 02:53 to 03:18: the phone read every 5 minutes,
+    /// the watch nothing).
+    static var newestReading: (mgdl: Int, direction: String)? {
+        let defaults = UserDefaults.standard
+        guard let mgdl = defaults.object(forKey: valueKey) as? Int, mgdl > 0 else { return nil }
+        return (mgdl, defaults.string(forKey: directionKey) ?? "")
+    }
+
+    static func noteReading(_ readings: [BloodGlucose]) {
+        guard let reading = readings.max(by: { $0.dateString < $1.dateString }),
+              reading.dateString > (newest ?? .distantPast)
+        else { return }
+        let defaults = UserDefaults.standard
+        defaults.set(reading.dateString, forKey: key)
+        defaults.set(reading.glucose ?? reading.sgv ?? 0, forKey: valueKey)
+        defaults.set(reading.direction?.rawValue ?? "", forKey: directionKey)
+    }
+}
+
+/// A new sensor hands over readings from before it was paired, the G7 up to 24 hours of them. Where the old sensor was
+/// still being read then, the two get mixed: on 6 November (second tester) the new sensor had run since 17:56 and was
+/// paired at 01:03, and its readings went into every gap of the old one's, 2 to 3.5 mmol/L higher (22:19 to 22:44,
+/// 00:04, 00:44 to 00:59). Its readings now count only from after the old sensor's last reading; into a true gap,
+/// where the old sensor had ended before, they still go.
+enum CGMSensorHandover {
+    private static let sensorKey = "trio.cgmHandover.sensor"
+    private static let cutoffKey = "trio.cgmHandover.cutoff"
+
+    /// The latest reading the old sensor gave besides the stored ones (an unreliable one, say).
+    static var latestOtherReading: () -> Date? = { nil }
+
+    static func dropOverlap(_ glucose: [BloodGlucose], lastStored: Date) -> [BloodGlucose] {
+        guard let sensor = glucose.compactMap(\.transmitterID).first(where: { !$0.isEmpty }) else { return glucose }
+        let defaults = UserDefaults.standard
+        if let known = defaults.string(forKey: sensorKey), known != sensor {
+            // the first readings of a new sensor: what Trio has so far is the old sensor's
+            let lastOld = max(lastStored, latestOtherReading() ?? .distantPast)
+            defaults.set(lastOld, forKey: cutoffKey)
+            info(.cgm, "New sensor: its readings count from after the old sensor's last reading at \(lastOld)")
+        }
+        defaults.set(sensor, forKey: sensorKey)
+
+        guard let cutoff = defaults.object(forKey: cutoffKey) as? Date else { return glucose }
+        let kept = glucose.filter { $0.transmitterID != sensor || $0.dateString > cutoff }
+        if kept.count < glucose.count {
+            debug(
+                .cgm,
+                "Left out \(glucose.count - kept.count) readings of the new sensor from while the old one was still read (until \(cutoff))"
+            )
+        }
+        return kept
     }
 }

@@ -63,6 +63,25 @@ extension Treatments {
         var iobInsulinReduction: Decimal = 0
         var wholeCalc: Decimal = 0
         var factoredInsulin: Decimal = 0
+        /// c330: the calculator's own full bolus and the one from oref's prediction, to compare
+        var classicWholeCalc: Decimal = 0
+        var classicInsulinCalculated: Decimal = 0
+        var orefWholeCalc: Decimal?
+        var orefEventualBG: Decimal = 0
+        var orefCorrectionInsulin: Decimal = 0
+        var orefNewCarbsInsulin: Decimal = 0
+        var orefInsulinCalculated: Decimal = 0
+        var usedOrefPrediction = false
+        /// The setting "Calculate From oref's Prediction"; with it on, the screen says which way the recommendation came.
+        var orefPredictionEnabled = false
+
+        /// Where the recommendation came from, for the bolus screen and the details' recommended card: with the setting
+        /// on, or whenever oref's number is shown for comparison. Nil for an ordinary calculator.
+        var recommendationSource: String? {
+            if usedOrefPrediction { return String(localized: "From oref's prediction") }
+            if orefPredictionEnabled { return String(localized: "From the calculator (no oref prediction)") }
+            return orefWholeCalc == nil ? nil : String(localized: "From the calculator")
+        }
         var insulinCalculated: Decimal = 0
         var dosingMode: DosingMode = .open
 
@@ -80,6 +99,28 @@ extension Treatments {
         var fattyMealFactor: Decimal = 0
         var useFattyMealCorrectionFactor: Bool = false
         var displayPresets: Bool = true
+        var showMealTime: Bool = true
+        var showMealNote: Bool = true
+        var showExternalInsulin: Bool = true
+        // the sheet's optional parts (Settings › Treatments › Treatment Sheet)
+        var showTreatmentChart: Bool = true
+        var treatmentSheetRows: [TreatmentSheetRow] = TreatmentSheetRow.defaultOrder
+        var treatmentSheetPills: [TreatmentSheetPill] = TreatmentSheetPill.defaultPills
+
+        /// The rows the sheet shows: chosen, and their feature on.
+        var visibleSheetRows: [TreatmentSheetRow] {
+            treatmentSheetRows.filter { row in
+                switch row {
+                case .fatProtein: useFPUconversion
+                case .bolusOptions: fattyMeals || sweetMeals
+                case .mealReminder: mealTimeReminderEnabled
+                default: true
+                }
+            }
+        }
+
+        /// Fat and protein can be entered and are chosen for the sheet.
+        var showsFatProtein: Bool { visibleSheetRows.contains(.fatProtein) }
         var confirmBolus: Bool = false
 
         var currentBasal: Decimal = 0
@@ -147,6 +188,27 @@ extension Treatments {
 
         var showDeterminationFailureAlert = false
         var determinationFailureMessage = ""
+
+        /// The watch's answer to a bolus or meal sent to it from here (`sendTreatmentToWatch`).
+        var showWatchAnswerAlert = false
+        var watchAnswerTitle = ""
+        var watchAnswerMessage = ""
+
+        /// c327: the iPhone hasn't heard from the watch lately: asked before a bolus or meal goes to it.
+        var showWatchContactWarning = false
+        var watchContactWarningMessage = ""
+        @ObservationIgnored private var watchContactWarningAnswer: CheckedContinuation<Bool, Never>?
+
+        @MainActor func answerWatchContactWarning(send: Bool) {
+            watchContactWarningAnswer?.resume(returning: send)
+            watchContactWarningAnswer = nil
+        }
+
+        /// The watch has the pump: a bolus or meal from here goes to it (`UntetheredPhoneManager.sendFromPhone`).
+        var watchWithPump: UntetheredPhoneManager? {
+            guard let manager = TrioApp.resolver.resolve(UntetheredPhoneManager.self), manager.isWatchInCharge else { return nil }
+            return manager
+        }
 
         // MARK: - NSFetchedResultsControllers
 
@@ -367,10 +429,17 @@ extension Treatments {
             sweetMeals = settings.settings.sweetMeals
             sweetMealFactor = settings.settings.sweetMealFactor
             mealTimeReminderEnabled = settings.settings.mealTimeReminderEnabled
+            orefPredictionEnabled = settings.settings.bolusFromOrefPrediction
             mealTimeReminderMinutes = 0
 
             mealTimeReminderPresets = TrioSettings.normalizedMealTimeReminderPresets(settings.settings.mealTimeReminderPresets)
             displayPresets = settings.settings.displayPresets
+            showMealTime = settings.settings.showMealTime
+            showMealNote = settings.settings.showMealNote
+            showExternalInsulin = settings.settings.showExternalInsulin
+            showTreatmentChart = settings.settings.showTreatmentChart
+            treatmentSheetRows = settings.settings.treatmentSheetRows
+            treatmentSheetPills = settings.settings.treatmentSheetPills
             confirmBolus = settings.settings.confirmBolus
             forecastDisplayType = settings.settings.forecastDisplayType
             lowGlucose = settingsManager.settings.low
@@ -497,6 +566,14 @@ extension Treatments {
                 wholeCalc = result.wholeCalc
                 factoredInsulin = result.factoredInsulin
                 fifteenMinInsulin = result.fifteenMinutesInsulin
+                classicWholeCalc = result.classicWholeCalc ?? result.wholeCalc
+                classicInsulinCalculated = result.classicInsulinCalculated ?? result.insulinCalculated
+                orefWholeCalc = result.orefWholeCalc
+                orefEventualBG = result.orefEventualBG ?? 0
+                orefCorrectionInsulin = result.orefCorrectionInsulin ?? 0
+                orefNewCarbsInsulin = result.orefNewCarbsInsulin ?? 0
+                orefInsulinCalculated = result.orefInsulinCalculated ?? 0
+                usedOrefPrediction = result.usedOrefPrediction
             }
 
             return apsManager.roundBolus(amount: result.insulinCalculated)
@@ -516,6 +593,11 @@ extension Treatments {
                 let reminderArmed = mealTimeReminderMinutes > 0
 
                 let leadTime = TimeInterval(Double(mealTimeReminderMinutes) * 60)
+
+                if let watch = watchWithPump {
+                    await sendTreatmentToWatch(watch, reminderArmed: reminderArmed, leadTime: leadTime)
+                    return
+                }
 
                 if isCarbsPresent || isFatPresent || isProteinPresent {
                     await saveMeal(reminderArmed: reminderArmed)
@@ -562,6 +644,75 @@ extension Treatments {
                     return hideModal()
                 }
             }
+        }
+
+        // MARK: - The watch has the pump
+
+        /// The meal and the bolus go to the watch as one command; the watch logs the meal, checks the bolus with its own
+        /// insulin on board and gives it, or refuses. The amount is the one entered here: the recommendation above it
+        /// comes from the iPhone's insulin on board, which may lag the watch's.
+        private func sendTreatmentToWatch(_ watch: UntetheredPhoneManager, reminderArmed: Bool, leadTime: TimeInterval) async {
+            func show(_ title: String, _ message: String) async {
+                await MainActor.run {
+                    self.isAwaitingDeterminationResult = false
+                    self.watchAnswerTitle = title
+                    self.watchAnswerMessage = message
+                    self.showWatchAnswerAlert = true
+                }
+            }
+            if externalInsulin, amount > 0 {
+                return await show(
+                    String(localized: "Not Sent"),
+                    String(localized: "External insulin can't be logged on the iPhone while the Apple Watch has the pump. Log it after taking the pump back.")
+                )
+            }
+            let units: Decimal? = amount > 0 ? min(amount, maxBolus) : nil
+            let hasMeal = carbs > 0 || fat > 0 || protein > 0
+            guard units != nil || hasMeal else {
+                hideModal()
+                return
+            }
+            if let contactWarning = UntetheredPhoneManager.phoneCommandContactWarning() {
+                let goAhead = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                    Task { @MainActor in
+                        self.watchContactWarningAnswer = continuation
+                        self.watchContactWarningMessage = contactWarning
+                        self.showWatchContactWarning = true
+                    }
+                }
+                guard goAhead else { return }
+            }
+            if units != nil {
+                do {
+                    guard try await unlockmanager.unlock() else { return }
+                } catch {
+                    warning(.bolus, "Authentication for bolus failed", error: error)
+                    await MainActor.run {
+                        self.showDeterminationFailureAlert = true
+                        self.determinationFailureMessage = parseAuthenticationError(from: error)
+                    }
+                    return
+                }
+            }
+            await MainActor.run { self.isAwaitingDeterminationResult = true }
+            let treatment = UntetheredRemoteTreatment(
+                id: UUID(),
+                sentAt: Date(),
+                bolus: units,
+                carbs: hasMeal ? min(carbs, maxCarbs) : nil,
+                fat: hasMeal ? min(fat, maxFat) : nil,
+                protein: hasMeal ? min(protein, maxProtein) : nil,
+                carbsDate: hasMeal ? date : nil,
+                note: hasMeal ? noteWithMealTimeReminder(reminderArmed: reminderArmed) : nil,
+                validFor: UntetheredRemoteTreatment.phoneWindow
+            )
+            info(.bolus, "Watch mode: \(treatment.summary) sent to the Apple Watch from the treatments screen")
+            let answer = await watch.sendFromPhone(treatment)
+            if case .delivered = answer, reminderArmed {
+                await mealTimeReminderService.scheduleEatReminder(after: leadTime, carbs: carbs, bolusAmount: units ?? 0)
+            }
+            let shown = UntetheredPhoneManager.describe(answer)
+            await show(shown.title, shown.message)
         }
 
         // MARK: - Insulin
@@ -677,7 +828,7 @@ extension Treatments {
                         self.isAwaitingDeterminationResult = true
                     }
                     info(.bolus, "Bolus of \(maxAmount) U requested")
-
+                    // `enactBolus` reports the outcome through the callback before it returns.
                     var enacted = false
                     await apsManager.enactBolus(amount: maxAmount, isSMB: false) { success, _ in
                         enacted = success
@@ -719,8 +870,8 @@ extension Treatments {
                     }
                     // store external dose to pump history
                     await pumpHistoryStorage.storeExternalInsulinEvent(amount: amount, timestamp: date)
-                    info(.bolus, "External insulin of \(amount) U logged")
                     logged = true
+                    info(.bolus, "External insulin of \(amount) U logged")
                     // perform determine basal sync
                     try await apsManager.determineBasalSync()
                 }
@@ -771,8 +922,14 @@ extension Treatments {
                     note: noteWithMealTimeReminder(reminderArmed: reminderArmed),
                     enteredBy: CarbsEntry.local,
                     isFPU: false,
-                    fpuID: fat > 0 || protein > 0 ? UUID().uuidString : nil
+                    fpuID: fat > 0 || protein > 0 ? UUID().uuidString : nil,
+                    isSuperBolus: useSuperBolus,
+                    isReducedBolus: useFattyMealCorrectionFactor
                 )]
+                debug(
+                    .bolus,
+                    "saveMeal: carbs=\(carbs) fat=\(fat) protein=\(protein) superBolus=\(useSuperBolus) reducedBolus=\(useFattyMealCorrectionFactor) insulin=\(amount)"
+                )
                 try await carbsStorage.storeCarbs(carbsToStore, areFetchedFromRemote: false)
                 info(.treatments, "Meal saved: carbs \(carbs) g, fat \(fat) g, protein \(protein) g")
 

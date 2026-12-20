@@ -82,6 +82,9 @@ final class ProfileTestNightscoutManager: NightscoutManager {
         return true
     }
 
+    func uploadWeekendProfileEvent(_: NightscoutExercise, replacingPrevious _: Bool) async {}
+    func uploadUntetheredSession(from _: Date, to _: Date?) async -> Bool { true }
+    func uploadDeterminationHistory(_: [Determination]) async -> Bool { true }
     func uploadTherapyProfiles() async {}
     func importSettings() async -> FetchedNightscoutProfileStore? { nil }
 }

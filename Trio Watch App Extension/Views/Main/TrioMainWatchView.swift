@@ -4,11 +4,38 @@ import WatchKit
 
 struct TrioMainWatchView: View {
     @Environment(\.scenePhase) private var scenePhase
+    /// Extended Untethered Mode shows its minimal screen on each wrist raise until tapped.
+    @State private var showsFullApp = false
+    /// Since when Trio is inactive (wrist turned, a notification); 20 s of it bring the minimal screen back.
+    @State private var glanceInactiveSince: Date?
+    @Environment(\.scenePhase) private var glanceScenePhase
     @State private var state = WatchState.shared
+    @State private var untethered = UntetheredWatchManager.shared
+    /// Watch mode's sheet, from a long press on the bubble.
+    @State private var showWatchModeSheet = false
+    @State private var showingSnoozeOptions = false
+
+    // Pages in order: bubble, chart (with the alarm bell, which replaces the alarm page: 29 November), devices (pump
+    // and sensor lifetime; not in watch mode, where the status page has them), untethered mode's status page (start,
+    // hand back, history, the log), the watch's own G7 reader (its switch), and last, while it loops, the watch's own
+    // loop status.
+    private let devicesPage = 2
+    /// In watch mode the status page shows the pod and the sensor as the watch sees them (4 December).
+    private var showsDevicesPage: Bool { !untethered.isActive }
+    /// Untethered mode off on the phone: no status page, but a session still running keeps it.
+    private var showsUntethered: Bool { state.untetheredMode || untethered.isActive }
+    private var statusPage: Int { showsDevicesPage ? devicesPage + 1 : devicesPage }
+    /// The watch's own loop status, while it loops.
+    private var watchSensorPage: Int { (showsUntethered ? statusPage : devicesPage) + 1 }
+    /// Last, while it loops.
+    private var loopPage: Int? { untethered.isActive ? watchSensorPage + 1 : nil }
+    private var lastPage: Int { loopPage ?? watchSensorPage }
 
     // misc
     @State private var currentPage: Int = 0
-    @State private var rotationDegrees: Double = 0.0
+    /// Scrubbing the chart with the crown (see GlucoseChartView).
+    @State private var isScrubbingChart = false
+    @State private var chartScrubSteps = 0.0
     @State private var showingTempTargetSheet = false
 
     // view visbility
@@ -36,6 +63,11 @@ struct TrioMainWatchView: View {
         guard let lastUpdateTimestamp = state.lastWatchStateUpdate else { return true }
         // Return true if last update older than 5 min, so 1 loop cycle
         return now.timeIntervalSince1970 - lastUpdateTimestamp > 5 * 60
+    }
+
+    /// Treatments and IOB/COB rely on the phone's data, unless the watch runs the loop itself.
+    private var isPhoneDataUnusable: Bool {
+        !untethered.isActive && (isWatchStateDated || isSessionUnreachable)
     }
 
     /// Left of the bubble: the phone while it syncs; the watch with waves while its link to the sensor is up; the
@@ -87,18 +119,67 @@ struct TrioMainWatchView: View {
     )
 
     var body: some View {
+        Group {
+            if untethered.isKeptAwake, state.glanceEnabled, !showsFullApp {
+                UntetheredGlanceView(state: state, manager: untethered) {
+                    // The pages change while the minimal screen shows (a session's loop page comes and goes), and the
+                    // full app's own corrections only run while it is on screen: a page that no longer existed opened
+                    // as an empty screen with no way out (25 October, second user). A tap opens the untethered page,
+                    // with the hand-back, which is what it is usually for.
+                    currentPage = showsUntethered ? statusPage : 0
+                    showsFullApp = true
+                }
+            } else {
+                fullApp
+            }
+        }
+        .onChange(of: glanceScenePhase) { _, phase in
+            // back to the minimal screen once the app has been away for a while, not at every brief inactive moment
+            // (a turned wrist, a notification): the way to the hand-back button must not close behind you
+            if phase == .background { showsFullApp = false }
+            if phase == .active { glanceInactiveSince = nil }
+            if phase == .inactive {
+                let since = Date()
+                glanceInactiveSince = since
+                DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
+                    if glanceInactiveSince == since { showsFullApp = false }
+                }
+            }
+        }
+    }
+
+    private var fullApp: some View {
         NavigationStack(path: $navigationPath) {
             TabView(selection: $currentPage) {
                 // Page 1: Current glucose trend in "BG bobble"
                 ZStack {
-                    GlucoseTrendView(
-                        state: state,
-                        rotationDegrees: rotationDegrees,
-                        isWatchStateDated: isReadingDated,
-                        sensorStateText: WatchCGMHost.shared.sensorStateText,
-                        isPhoneStateDated: isPhoneStateDated,
-                        now: now
-                    )
+                    // Re-evaluated every 15 s: "stale" and "the watch has a newer
+                    // reading" depend on the clock, not only on new data, so the
+                    // bubble switches as soon as the reading ages out. Stale by the reading's age, not the
+                    // state's: a state the phone sends without a new reading doesn't make an old one fresh.
+                    TimelineView(.periodic(from: .now, by: 15)) { _ in
+                        GlucoseTrendView(
+                            state: state,
+                            rotationDegrees: rotationDegrees,
+                            isWatchStateDated: isReadingDated || isSessionUnreachable
+                        )
+                    }
+                    // watch mode starts here (25 November: it belongs to the watch); a long press, then the crown
+                    .onLongPressGesture(minimumDuration: 0.5) {
+                        guard showsUntethered else { return }
+                        WKInterfaceDevice.current().play(.click)
+                        showWatchModeSheet = true
+                    }
+
+                    // a pending meal-time reminder: a small alarm clock right of the bubble; a tap shows the time left
+                    // and offers to cancel it
+                    if state.pendingMealReminderAt != nil {
+                        MealReminderButton(state: state)
+                            .position(
+                                x: WKInterfaceDevice.current().screenBounds.width - 20,
+                                y: (WKInterfaceDevice.current().screenBounds.height / 4) - 7 // level with the syncing sign on the left
+                            )
+                    }
 
                     if let linkIndicator {
                         Image(systemName: linkIndicator.symbol)
@@ -116,15 +197,49 @@ struct TrioMainWatchView: View {
                 // Page 2: Glucose chart
                 GlucoseChartView(
                     state: state,
-                    glucoseValues: state.glucoseValues
+                    glucoseValues: state.glucoseValues,
+                    isScrubbing: $isScrubbingChart,
+                    scrubSteps: $chartScrubSteps
                 )
                 .tag(1)
 
-                // Page 3: Alarm snooze
-                AlarmSnoozeView(state: state)
-                    .tag(2)
+                // Page 3: pump and sensor lifetime (EJM0/Trio's Devices page, Elias Maurer)
+                if showsDevicesPage {
+                    PeripheralsView(state: state, isWatchStateDated: isWatchStateDated || isSessionUnreachable)
+                        .tag(devicesPage)
+                }
+
+                if showsUntethered {
+                    UntetheredStatusView(manager: untethered).tag(statusPage)
+                }
+                // the watch reading the sensor itself (`WatchCGMHost`)
+                WatchSensorView(state: state)
+                    .tag(watchSensorPage)
+
+                // Last, while it loops: the watch's own loop status
+                if let loopPage {
+                    UntetheredLoopStatusView(manager: untethered).tag(loopPage)
+                }
+            }
+            .onChange(of: untethered.isActive) { _, isActive in
+                // to the status page as a session starts, and from the pages after the chart as it ends: the devices
+                // page comes and goes with the session, so the numbers of those pages change
+                if isActive || currentPage >= devicesPage { currentPage = statusPage }
+            }
+            // the pairing note is on the status page
+            .onChange(of: untethered.isPairingSensor) { _, isPairing in
+                if isPairing { currentPage = statusPage }
+            }
+            // the loop page goes with the session; stay on the status page, not on none
+            .onChange(of: lastPage) { _, _ in
+                if currentPage > lastPage { currentPage = lastPage }
+            }
+            .onChange(of: showsUntethered) { _, _ in
+                if currentPage > lastPage { currentPage = lastPage }
             }
             .onAppear {
+                // a page left over from before the minimal screen, or from another set of pages, shows nothing
+                if currentPage < 0 || currentPage > lastPage { currentPage = 0 }
                 /// Hard reset variables when main view appears
                 /// Reset `bolusAmount` and `recommendedBolus` to ensure no stale / old value is set when user opens bolus input or meal combo the next time.
                 state.bolusAmount = 0
@@ -132,72 +247,113 @@ struct TrioMainWatchView: View {
             }
             .background(trioBackgroundColor)
             .tabViewStyle(.verticalPage)
-            .digitalCrownRotation($currentPage.doubleBinding(), from: 0, through: 2, by: 1)
-            .onChange(of: state.trend) { _, newTrend in
-                withAnimation {
-                    updateRotation(for: newTrend)
-                }
-            }
+            .digitalCrownRotation($currentPage.doubleBinding(), from: 0, through: Double(lastPage), by: 1)
+            .modifier(ChartScrubEnd(isScrubbing: $isScrubbingChart, scrubSteps: $chartScrubSteps, currentPage: currentPage))
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     VStack {
                         Image(systemName: "syringe.fill")
+                            .font(.system(size: 15))
                             .foregroundStyle(Color.insulin)
 
-                        Text(isWatchStateDated || isSessionUnreachable ? "--" : state.iob ?? "--")
+                        Text(isPhoneDataUnusable ? "--" : state.iob ?? "--")
                             .foregroundStyle(isWatchStateDated ? Color.secondary : Color.white)
                             .frame(alignment: .leading)
                             .minimumScaleFactor(0.5)
                     }.font(.caption2)
+                        // in watch mode a tap opens the watch's insulin history (after dnzxy's watch mode)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if UntetheredWatchManager.shared.isActive { navigationPath.append(UntetheredHistoryView.Kind.insulin) }
+                        }
                 }
 
                 ToolbarItem(placement: .topBarTrailing) {
                     VStack {
                         Image(systemName: "fork.knife")
+                            .font(.system(size: 15))
                             .foregroundStyle(Color.orange)
 
-                        Text(isWatchStateDated || isSessionUnreachable ? "--" : state.cob ?? "--")
-                            .foregroundStyle(isWatchStateDated || isSessionUnreachable ? Color.secondary : Color.white)
+                        Text(isPhoneDataUnusable ? "--" : state.cob ?? "--")
+                            .foregroundStyle(isPhoneDataUnusable ? Color.secondary : Color.white)
                             .frame(alignment: .trailing)
                             .minimumScaleFactor(0.5)
                     }.font(.caption2)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if UntetheredWatchManager.shared.isActive { navigationPath.append(UntetheredHistoryView.Kind.carbs) }
+                        }
                 }
 
                 ToolbarItemGroup(placement: .bottomBar) {
-                    if state.watchUsageMode.allowsAdjustments {
-                        Button {
-                            showingOverrideSheet = true
-                        } label: {
-                            Image(systemName: "clock.arrow.2.circlepath")
-                                .foregroundStyle(Color.primary, isOverrideActive ? Color.primary : Color.purple)
+                    if currentPage == 0 {
+                        // treatments, overrides and temp targets on the first page only; the chart gets the room.
+                        // The Watch Usage Mode (#1694) leaves out what the phone doesn't allow from the watch.
+                        if state.watchUsageMode.allowsAdjustments {
+                            Button {
+                                showingOverrideSheet = true
+                            } label: {
+                                Image(systemName: "clock.arrow.2.circlepath")
+                                    .foregroundStyle(Color.primary, isOverrideActive ? Color.primary : Color.purple)
+                            }
+                            .tint(isOverrideActive ? Color.purple : nil)
+                            .disabled(isPhoneDataUnusable)
                         }
-                        .tint(isOverrideActive ? Color.purple : nil)
-                        .disabled(isWatchStateDated || isSessionUnreachable)
-                    }
 
-                    if state.watchUsageMode.allowsTreatments {
-                        Button {
-                            showingTreatmentMenuSheet = true
-                        } label: {
-                            Image(systemName: "plus")
-                                .foregroundStyle(Color.bgDarkerDarkBlue)
+                        // while the watch's pump delivers a bolus, the button stops it, whatever the usage mode
+                        if state.watchUsageMode.allowsTreatments || untethered.isBolusing {
+                            Button {
+                                if untethered.isBolusing {
+                                    untethered.cancelBolus()
+                                } else {
+                                    showingTreatmentMenuSheet = true
+                                }
+                            } label: {
+                                Image(systemName: untethered.isBolusing ? "square.fill" : "plus")
+                                    .foregroundStyle(Color.bgDarkerDarkBlue)
+                            }
+                            .controlSize(.large)
+                            .buttonStyle(WatchOSButtonStyle(deviceType: state.deviceType))
+                            .overlay {
+                                if untethered.isBolusing { BolusProgressRing(window: untethered.bolusWindow) }
+                            }
+                            .disabled(!untethered.isBolusing && isPhoneDataUnusable)
                         }
-                        .controlSize(.large)
-                        .buttonStyle(WatchOSButtonStyle(deviceType: state.deviceType))
-                        .disabled(isWatchStateDated || isSessionUnreachable)
-                    }
 
-                    if state.watchUsageMode.allowsAdjustments {
-                        Button {
-                            showingTempTargetSheet = true
-                        } label: {
-                            Image(systemName: "target")
-                                .foregroundStyle(isTempTargetActive ? Color.primary : Color.loopGreen.opacity(0.75))
+                        if state.watchUsageMode.allowsAdjustments {
+                            Button {
+                                showingTempTargetSheet = true
+                            } label: {
+                                Image(systemName: "target")
+                                    .foregroundStyle(isTempTargetActive ? Color.primary : Color.loopGreen.opacity(0.75))
+                            }
+                            .tint(isTempTargetActive ? Color.loopGreen.opacity(0.75) : nil)
+                            .disabled(isPhoneDataUnusable)
                         }
-                        .tint(isTempTargetActive ? Color.loopGreen.opacity(0.75) : nil)
-                        .disabled(isWatchStateDated || isSessionUnreachable)
+                    } else if currentPage == 1 {
+                        // the alarm bell under the chart: snoozed or not at a glance, one tap from the snooze choices
+                        Button {
+                            showingSnoozeOptions = true
+                        } label: {
+                            TimelineView(.periodic(from: .now, by: 15)) { context in
+                                let minutes = max(Int(ceil(state.snoozeUntilDate.timeIntervalSince(context.date) / 60)), 0)
+                                HStack(spacing: 3) {
+                                    Image(systemName: minutes > 0 ? "bell.slash.fill" : "bell.fill")
+                                    if minutes > 0 {
+                                        Text(minutes < 120 ? "\(minutes) m" : "\((minutes + 30) / 60) h")
+                                            .font(.caption2).fontWeight(.bold).fontDesign(.rounded)
+                                    }
+                                }
+                                .foregroundStyle(minutes > 0 ? Color.secondary : Color.primary)
+                            }
+                        }
+                        .accessibilityLabel(Text("Alarms"))
+                        .accessibilityHint(Text(String(localized: "Opens snooze options", comment: "Accessibility hint")))
                     }
                 }
+            }
+            .sheet(isPresented: $showingSnoozeOptions) {
+                AlarmSnoozeOptionsView(state: state) { showingSnoozeOptions = false }
             }
             .fullScreenCover(isPresented: $showingTreatmentMenuSheet) {
                 TreatmentMenuView(deviceType: state.deviceType, selectedTreatment: $selectedTreatment) {
@@ -207,6 +363,9 @@ struct TrioMainWatchView: View {
                     // reset the conditional navigation flag when opening
                     continueToBolus = false
                 }
+            }
+            .sheet(isPresented: $showWatchModeSheet) {
+                WatchModeSheet(manager: untethered) { currentPage = statusPage }
             }
             .sheet(isPresented: $showingOverrideSheet) {
                 OverridePresetsView(
@@ -225,6 +384,9 @@ struct TrioMainWatchView: View {
                     showingTempTargetSheet = false
                     navigationPath.append(NavigationDestinations.acknowledgmentPending)
                 }
+            }
+            .navigationDestination(for: UntetheredHistoryView.Kind.self) { kind in
+                UntetheredHistoryView(manager: UntetheredWatchManager.shared, kind: kind)
             }
             .navigationDestination(for: NavigationDestinations.self) { destination in
                 switch destination {
@@ -288,24 +450,24 @@ struct TrioMainWatchView: View {
         .onReceive(Self.ticker) { now = $0 }
     }
 
-    private func updateRotation(for trend: String?) {
-        switch trend {
-        case "DoubleUp",
-             "SingleUp",
-             "TripleUp":
-            rotationDegrees = -90
+    /// The trend arrow's angle, derived from the current trend rather than kept in view state: kept state started at
+    /// 0 (flat) and changed only with the trend, so a view built after the trend arrived pointed flat (EJM0 4ff274a).
+    private var rotationDegrees: Double {
+        switch state.trend {
+        case "TripleUp",
+             "DoubleUp",
+             "SingleUp":
+            return -90
         case "FortyFiveUp":
-            rotationDegrees = -45
-        case "Flat":
-            rotationDegrees = 0
+            return -45
         case "FortyFiveDown":
-            rotationDegrees = 45
-        case "DoubleDown",
-             "SingleDown",
-             "TripleDown":
-            rotationDegrees = 90
+            return 45
+        case "TripleDown",
+             "DoubleDown",
+             "SingleDown":
+            return 90
         default:
-            rotationDegrees = 0
+            return 0
         }
     }
 
@@ -330,4 +492,77 @@ struct TrioMainWatchView: View {
 
 #Preview {
     TrioMainWatchView()
+}
+
+/// Ends the chart's scrubbing (GlucoseChartView), which then hands the crown back to the pages: after 10 seconds
+/// without a turn, or on leaving the chart page. A tap on the chart ends it too. Turning back past now no longer ends
+/// it: the rest of that turn paged away from the chart (dnzxy, 3 December); the scrub stops at now instead.
+struct ChartScrubEnd: ViewModifier {
+    @Binding var isScrubbing: Bool
+    @Binding var scrubSteps: Double
+    let currentPage: Int
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: currentPage) { _, page in
+                if page != 1, isScrubbing { stop() }
+            }
+            // restarts with every turn; 10 s still ends it
+            .task(id: isScrubbing ? scrubSteps : -2) {
+                guard isScrubbing else { return }
+                try? await Task.sleep(for: .seconds(10))
+                if !Task.isCancelled, isScrubbing { stop() }
+            }
+    }
+
+    private func stop() {
+        withAnimation { isScrubbing = false }
+        scrubSteps = 0
+    }
+}
+
+/// The pending meal-time reminder on the first page, the phone's or the watch's own: a small alarm clock right of the
+/// bubble, gone once it has rung. A tap shows how long until it rings and asks whether to cancel it, so a brush of
+/// the screen cancels nothing.
+struct MealReminderButton: View {
+    let state: WatchState
+    @State private var showsReminder = false
+    @State private var shownAt = Date()
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 15)) { context in
+            if let fireAt = state.pendingMealReminderAt, fireAt > context.date {
+                Button {
+                    shownAt = Date()
+                    showsReminder = true
+                } label: {
+                    Image(systemName: "alarm.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.orange)
+                        .padding(8)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(label(until: fireAt, now: context.date))
+            }
+        }
+        .confirmationDialog(
+            state.pendingMealReminderAt.map { label(until: $0, now: shownAt) }
+                ?? String(localized: "Meal-time reminder", comment: "Watch: the pending meal-time reminder"),
+            isPresented: $showsReminder,
+            titleVisibility: .visible
+        ) {
+            Button(String(localized: "Cancel Reminder", comment: "Watch: cancel the pending meal-time reminder"), role: .destructive) {
+                state.cancelMealTimeReminder()
+            }
+            Button(String(localized: "Keep", comment: "Watch: keep the pending meal-time reminder"), role: .cancel) {}
+        }
+    }
+
+    private func label(until fireAt: Date, now: Date) -> String {
+        let minutes = Int((fireAt.timeIntervalSince(now) / 60).rounded(.up))
+        return minutes <= 1
+            ? String(localized: "Meal-time reminder in 1 min", comment: "Watch: meal-time reminder countdown")
+            : String(localized: "Meal-time reminder in \(minutes) min", comment: "Watch: meal-time reminder countdown")
+    }
 }

@@ -36,6 +36,14 @@ struct Determination: JSON, Equatable {
     /// Remaining COB per 5 min forecast step; display-only,
     /// not part of CodingKeys so the serialized JSON is unchanged.
     var cobProjection: [Decimal]? = nil
+
+    /// What the Boost V1 engine computed that the V6 seam reads; nil outside Boost active mode.
+    /// Not part of CodingKeys, so the serialized JSON is unchanged.
+    var boostV1: BoostV1Telemetry? = nil
+
+    /// The Boost record of this cycle, set only on the copy uploaded to Nightscout (`suggested.boost`,
+    /// `enacted.boost`, as AAPS writes it). Nil elsewhere, and a nil optional is left out of the JSON.
+    var boost: BoostRecord? = nil
 }
 
 struct Predictions: JSON, Equatable {
@@ -97,5 +105,12 @@ extension Determination {
 
     var reasonConclusion: String {
         reason.components(separatedBy: "; ").last ?? ""
+    }
+
+    var minPredBGFromReason: Decimal? {
+        guard let part = reasonParts.first(where: { $0.contains("minPredBG") }),
+              let value = part.components(separatedBy: "minPredBG ").dropFirst().first
+        else { return nil }
+        return Decimal(string: value.trimmingCharacters(in: CharacterSet(charactersIn: "0123456789.-").inverted))
     }
 }

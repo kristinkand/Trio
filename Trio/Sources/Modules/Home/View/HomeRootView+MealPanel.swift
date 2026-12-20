@@ -23,11 +23,11 @@ extension Home.RootView {
             // Renders from the last resolved selection, which is deliberately not cleared on
             // decay: the row has to keep its values to fade out with, and it is invisible
             // (and untouchable) for as long as no readout is showing.
-            if let readoutDate = chartReadoutDate,
-               let selectedGlucose = ChartSelectionLookup.glucose(at: readoutDate, in: state.glucoseFromPersistence)
-            {
+            // a reading the sensor marked unreliable counts where no stored reading is
+            if let readoutDate = chartReadoutDate, let readout = chartReadoutGlucose(at: readoutDate) {
                 ChartSelectionRow(
-                    selectedGlucose: selectedGlucose,
+                    selectedGlucose: readout.glucose,
+                    unsure: readout.unsure,
                     determination: chartReadoutDeterminationDate.flatMap {
                         ChartSelectionLookup.determination(at: $0, in: state.enactedAndNonEnactedDeterminations)
                     },
@@ -56,11 +56,22 @@ extension Home.RootView {
     ///
     /// `@MainActor` because the continuation after the decay sleep would otherwise resume off
     /// the main actor, writing view state from the wrong one.
+    /// The stored reading at the scrub, or else a reading the sensor marked unreliable there; nil with neither.
+    func chartReadoutGlucose(at date: Date) -> (glucose: GlucoseStored?, unsure: UnsureGlucose?)? {
+        if let glucose = ChartSelectionLookup.glucose(at: date, in: state.glucoseFromPersistence) {
+            return (glucose, nil)
+        }
+        if let unsure = ChartSelectionLookup.unsure(at: date, in: UnsureGlucoseStore.shared.readings) {
+            return (nil, unsure)
+        }
+        return nil
+    }
+
     @MainActor func updateChartReadout() async {
         if let selection = chartSelection {
             var resolvedAnything = false
 
-            if ChartSelectionLookup.glucose(at: selection, in: state.glucoseFromPersistence) != nil {
+            if chartReadoutGlucose(at: selection) != nil {
                 chartReadoutDate = selection
                 resolvedAnything = true
             }
@@ -92,30 +103,32 @@ extension Home.RootView {
 
     @ViewBuilder private var liveMealPanel: some View {
         ZStack {
-            // the carb value itself sits on the panel's midline; the icon hangs off it
-            Text(
-                (
-                    Formatter.decimalFormatterWithTwoFractionDigits.string(
+            if !state.simpleHomeScreen {
+                // the carb value itself sits on the panel's midline; the icon hangs off it
+                Text(
+                    (
+                        Formatter.decimalFormatterWithTwoFractionDigits.string(
+                            from: NSNumber(value: state.enactedAndNonEnactedDeterminations.first?.cob ?? 0)
+                        ) ?? "0"
+                    ) +
+                        String(localized: " g", comment: "gram of carbs")
+                )
+                .font(.callout).fontWeight(.bold).fontDesign(.rounded)
+                .overlay(alignment: .leading) {
+                    Image(systemName: "fork.knife")
+                        .font(.callout)
+                        .foregroundColor(.loopYellow)
+                        .alignmentGuide(.leading) { $0.width + 5 }
+                        .accessibilityHidden(true)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text("Carbs on board"))
+                .accessibilityValue(Text(
+                    (Formatter.decimalFormatterWithTwoFractionDigits.string(
                         from: NSNumber(value: state.enactedAndNonEnactedDeterminations.first?.cob ?? 0)
-                    ) ?? "0"
-                ) +
-                    String(localized: " g", comment: "gram of carbs")
-            )
-            .font(.callout).fontWeight(.bold).fontDesign(.rounded)
-            .overlay(alignment: .leading) {
-                Image(systemName: "fork.knife")
-                    .font(.callout)
-                    .foregroundColor(.loopYellow)
-                    .alignmentGuide(.leading) { $0.width + 5 }
-                    .accessibilityHidden(true)
+                    ) ?? "0") + String(localized: " g", comment: "gram of carbs")
+                ))
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text("Carbs on board"))
-            .accessibilityValue(Text(
-                (Formatter.decimalFormatterWithTwoFractionDigits.string(
-                    from: NSNumber(value: state.enactedAndNonEnactedDeterminations.first?.cob ?? 0)
-                ) ?? "0") + String(localized: " g", comment: "gram of carbs")
-            ))
 
             HStack {
                 HStack {

@@ -149,9 +149,20 @@ struct PopupView: View {
                         deltaCardContent.listRowStyle()
                             .accessibilityElement(children: .combine)
                     }
-                    Section("Full Bolus") {
+                    Section(state.usedOrefPrediction ? "Full Bolus (for comparison)" : "Full Bolus") {
                         fullBolusCardContent.listRowStyle()
                             .accessibilityElement(children: .combine)
+                    }
+
+                    // c330: the same full bolus from oref's eventual glucose, used or shown to compare
+                    if state.orefWholeCalc != nil {
+                        Section(
+                            state.usedOrefPrediction ? "From oref's Prediction (used)" :
+                                "From oref's Prediction (for comparison)"
+                        ) {
+                            orefCardContent.listRowStyle()
+                                .accessibilityElement(children: .combine)
+                        }
                     }
 
                     // Conditional sections based on user's selection of the "Super Bolus" option.
@@ -557,11 +568,102 @@ struct PopupView: View {
                 Text("=")
                     .operatorStyle()
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(insulinFormatter(state.wholeCalc))
-                        .solutionStyle(state.wholeCalc)
+                    Text(insulinFormatter(state.classicWholeCalc))
+                        .solutionStyle(state.classicWholeCalc)
                     Text("U")
                         .secondaryStyle()
                 }
+            }
+        }
+    }
+
+    /// c330: the full bolus from oref's eventual glucose, which already holds the current glucose, its trend, the IOB
+    /// and the COB; only the carbs oref doesn't know yet are added.
+    /// Formula: (Eventual − Target) / ISF + New Carbs Dose = Full Bolus
+    private var orefCardContent: some View {
+        Group {
+            Grid(alignment: .center) {
+                GridRow(alignment: .lastTextBaseline) {
+                    Text("Eventual")
+                        .gridCellColumns(3)
+                    Text("Target")
+                    Text("")
+                        .layoutPriority(-15)
+                        .gridCellColumns(2)
+                    Text("ISF")
+                    Text("")
+                        .layoutPriority(-15)
+                    Text("Correction")
+                }
+                .secondaryStyle()
+
+                GridRow {
+                    Text("(")
+                        .operatorStyle()
+                    Text(state.orefEventualBG.formatted(for: state.units))
+                        .valueStyle()
+                    Text("−")
+                        .operatorStyle()
+                    Text(state.target.formatted(for: state.units))
+                        .valueStyle()
+                    Text(")")
+                        .operatorStyle()
+                    Text("/")
+                        .operatorStyle()
+                    Text(state.isf.formattedISF(for: state.units))
+                        .valueStyle()
+                    Text("=")
+                        .operatorStyle()
+                        .frame(idealWidth: 10, maxWidth: .infinity, alignment: .trailing)
+                        .layoutPriority(-15)
+                    Text(wrapNegative(state.orefCorrectionInsulin))
+                        .valueStyle()
+                }
+
+                GridRow(alignment: .firstTextBaseline) {
+                    Text(state.units.rawValue)
+                        .gridCellColumns(3)
+                    Text(state.units.rawValue)
+                    Text("")
+                        .layoutPriority(-15)
+                        .gridCellColumns(2)
+                    Text("\(state.units.rawValue)/U")
+                    Text("")
+                        .layoutPriority(-15)
+                    Text("U")
+                }
+                .unitStyle()
+            }
+            .multilineTextAlignment(.center)
+
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text("Correction")
+                    .secondaryStyle()
+                Text(wrapNegative(state.orefCorrectionInsulin))
+                    .valueStyle()
+                Text("+")
+                    .operatorStyle()
+                Text("New Carbs")
+                    .secondaryStyle()
+                Text(insulinFormatter(state.orefNewCarbsInsulin))
+                    .valueStyle()
+                Spacer()
+                Text("=")
+                    .operatorStyle()
+                Text(insulinFormatter(state.orefWholeCalc ?? 0))
+                    .solutionStyle(state.orefWholeCalc ?? 0)
+                Text("U")
+                    .secondaryStyle()
+            }
+
+            HStack {
+                Text(
+                    state.usedOrefPrediction ?
+                        "Calculator: \(insulinFormatter(state.classicInsulinCalculated, .plain, true)) U · from oref: \(insulinFormatter(state.orefInsulinCalculated, .plain, true)) U (used)" :
+                        "Calculator: \(insulinFormatter(state.classicInsulinCalculated, .plain, true)) U (used) · from oref: \(insulinFormatter(state.orefInsulinCalculated, .plain, true)) U"
+                )
+                .secondaryStyle()
+                Spacer()
             }
         }
     }
@@ -931,6 +1033,12 @@ struct PopupView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Recommended Bolus").font(.headline)
 
+                        // which of the two full boluses the amount comes from, when both were worked out
+                        if let source = state.recommendationSource {
+                            Text(source)
+                                .secondaryStyle()
+                        }
+
                         // Only show "Rounded for pump" text when rounding was applied.
                         if isRoundedForPump {
                             Text("Rounded for pump")
@@ -962,6 +1070,7 @@ struct PopupView: View {
             .accessibilityValue(Text(
                 "\(insulinFormatter(state.insulinCalculated, .down, true)) "
                     + String(localized: "units", comment: "Insulin units, spoken")
+                    + (state.recommendationSource.map { ", " + $0 } ?? "")
             ))
         }
     }

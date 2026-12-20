@@ -16,7 +16,7 @@ struct LiveActivityIOBLabelView: View {
     var body: some View {
         VStack(spacing: 2) {
             HStack {
-                Text(bolusFormatter.string(from: additionalState.iob as NSNumber) ?? "--")
+                Text(context.state.hidesLoopValues ? "--" : bolusFormatter.string(from: additionalState.iob as NSNumber) ?? "--")
                     .fontWeight(.bold)
                     .font(.title3)
                     .foregroundStyle(context.isStale ? .secondary : .primary)

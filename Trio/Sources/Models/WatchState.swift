@@ -30,8 +30,15 @@ struct WatchState: Hashable, Equatable, Sendable, Encodable, Decodable {
     // Pump specific dosing increment
     var bolusIncrement: Decimal = 0.05
     var confirmBolusFaster: Bool = false
+    var watchActivityEnabled: Bool = false
+    var watchActivityPreciseMode: Bool = false
     var watchUsageMode: WatchUsageMode = .companion
 
+    // Bolus calculator options the watch offers too (Settings › Bolus Calculator)
+    var reducedBolusOption: Bool = false
+    var superBolusOption: Bool = false
+    var mealTimeReminderEnabled: Bool = false
+    var mealTimeReminderPresets: [Decimal] = []
     var complicationCornerValue: WatchComplicationValue = WatchComplicationDefaults.cornerValue
     var complicationSecondaryValue: WatchComplicationValue = WatchComplicationDefaults.secondaryValue
     var complicationStaleMinutes: Int = WatchComplicationDefaults.staleMinutes
@@ -97,11 +104,17 @@ struct WatchState: Hashable, Equatable, Sendable, Encodable, Decodable {
             lhs.maxProtein == rhs.maxProtein &&
             lhs.bolusIncrement == rhs.bolusIncrement &&
             lhs.confirmBolusFaster == rhs.confirmBolusFaster &&
+            lhs.reducedBolusOption == rhs.reducedBolusOption &&
+            lhs.superBolusOption == rhs.superBolusOption &&
+            lhs.mealTimeReminderEnabled == rhs.mealTimeReminderEnabled &&
+            lhs.mealTimeReminderPresets == rhs.mealTimeReminderPresets &&
             lhs.complicationCornerValue == rhs.complicationCornerValue &&
             lhs.complicationSecondaryValue == rhs.complicationSecondaryValue &&
             lhs.complicationStaleMinutes == rhs.complicationStaleMinutes &&
             lhs.complicationColorMode == rhs.complicationColorMode &&
             lhs.complicationRingStops == rhs.complicationRingStops &&
+            lhs.watchActivityEnabled == rhs.watchActivityEnabled &&
+            lhs.watchActivityPreciseMode == rhs.watchActivityPreciseMode &&
             lhs.showForecast == rhs.showForecast &&
             lhs.isForecastCone == rhs.isForecastCone &&
             lhs.forecastStartDate == rhs.forecastStartDate &&
@@ -138,12 +151,18 @@ struct WatchState: Hashable, Equatable, Sendable, Encodable, Decodable {
         hasher.combine(maxProtein)
         hasher.combine(bolusIncrement)
         hasher.combine(confirmBolusFaster)
+        hasher.combine(reducedBolusOption)
+        hasher.combine(superBolusOption)
+        hasher.combine(mealTimeReminderEnabled)
+        hasher.combine(mealTimeReminderPresets)
         hasher.combine(watchUsageMode)
         hasher.combine(complicationCornerValue)
         hasher.combine(complicationSecondaryValue)
         hasher.combine(complicationStaleMinutes)
         hasher.combine(complicationColorMode)
         hasher.combine(complicationRingStops)
+        hasher.combine(watchActivityEnabled)
+        hasher.combine(watchActivityPreciseMode)
         hasher.combine(showForecast)
         hasher.combine(isForecastCone)
         hasher.combine(watchSensorConfiguration)

@@ -1,6 +1,56 @@
 import Foundation
 import Security
 
+/// Which way the watch's last Nightscout request went, for the upload log lines. From the request itself
+/// (`URLSessionTaskMetrics`): on the watch, `NWPathMonitor` is low-level networking that watchOS allows only to audio
+/// streaming apps (TN3135), so it says "no network" even while uploads go through (c340 said so on every line, second
+/// tester, 19 December: 63 uploads done, every one "no network").
+enum WatchNetworkPath {
+    private final class Box: @unchecked Sendable {
+        let lock = NSLock()
+        var last: String?
+    }
+
+    private static let box = Box()
+
+    /// Kept for the callers; nothing to start any more.
+    static func start() {}
+
+    /// Collects each request's metrics: pass to `URLSession.data(for:delegate:)`.
+    static let metricsDelegate: URLSessionTaskDelegate = MetricsDelegate()
+
+    private final class MetricsDelegate: NSObject, URLSessionTaskDelegate {
+        func urlSession(_: URLSession, task _: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+            WatchNetworkPath.record(metrics)
+        }
+    }
+
+    static func record(_ metrics: URLSessionTaskMetrics) {
+        // the transaction that reached the network: a request that failed before any connection has none
+        let summary: String
+        if let transaction = metrics.transactionMetrics.last(where: { $0.fetchStartDate != nil && $0.connectStartDate != nil })
+            ?? metrics.transactionMetrics.last
+        {
+            let way = transaction.isCellular ? "via cellular" : "via Wi-Fi or the iPhone"
+            let lowData = transaction.isConstrained ? ", low data" : ""
+            summary = transaction.responseStartDate == nil ? "\(way)\(lowData), no answer" : "\(way)\(lowData)"
+        } else {
+            summary = "no connection made"
+        }
+        box.lock.lock()
+        box.last = summary
+        box.lock.unlock()
+    }
+
+    /// e.g. "via cellular", "via Wi-Fi or the iPhone", ", low data" when Low Data Mode limits it, "no connection made"
+    /// for a request that failed before connecting (watchOS refusing the network in the background: -1009).
+    static var summary: String {
+        box.lock.lock()
+        defer { box.lock.unlock() }
+        return box.last ?? "network not known yet"
+    }
+}
+
 actor WatchNightscoutUploader {
     static let shared = WatchNightscoutUploader()
 
@@ -51,6 +101,7 @@ actor WatchNightscoutUploader {
         guard let first = due.first, let last = due.last, !isUploading else { return }
         isUploading = true
         defer { isUploading = false }
+        WatchNetworkPath.start()
 
         do {
             let existing = try await fetchEntryDates(
@@ -69,12 +120,12 @@ actor WatchNightscoutUploader {
             Self.savePending(left)
             WatchLogger.shared.info(
                 .data,
-                "Nightscout: \(batch.count) watch reading(s) uploaded, \(due.count - batch.count) already there, \(left.count) waiting"
+                "Nightscout: \(batch.count) watch reading(s) uploaded, \(due.count - batch.count) already there, \(left.count) waiting · \(WatchNetworkPath.summary)"
             )
         } catch {
             WatchLogger.shared.warning(
                 .data,
-                "Nightscout: \(pending.count) watch reading(s) waiting",
+                "Nightscout: \(pending.count) watch reading(s) waiting · \(WatchNetworkPath.summary)",
                 error: Self.redacted(error)
             )
         }
@@ -110,7 +161,7 @@ actor WatchNightscoutUploader {
     }
 
     private func send(_ request: URLRequest) async throws -> Data {
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: WatchNetworkPath.metricsDelegate)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200 ..< 300).contains(http.statusCode) else { throw UploadError.status(http.statusCode) }
         return data

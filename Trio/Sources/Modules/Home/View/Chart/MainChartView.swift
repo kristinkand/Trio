@@ -100,6 +100,14 @@ struct MainChartView: View {
     /// Drives post-flick deceleration; cancelled by any new touch or data-driven scroll.
     @State private var momentumTask: Task<Void, Never>?
 
+    /// True while a finger (or two, pinching) is on the chart. Unlike `onEnded`, a `@GestureState` also resets when
+    /// the system cancels the touch: the dashboard's scroll view taking it over for a pull, a banner, the app going
+    /// inactive. Then `onEnded` never ran, and the touch state below stayed as if a finger were still down: inspect
+    /// latched, a selection showing, a pinch that never ended, until a long press on the chart ended it.
+    @GestureState private var isTouchDown = false
+    @GestureState private var isPinchDown = false
+    @Environment(\.scenePhase) private var scenePhase
+
     /// Auto-pans the chart while a scrubbing finger rests in the viewport's edge zones.
     @State private var edgePanTask: Task<Void, Never>?
 
@@ -175,6 +183,19 @@ struct MainChartView: View {
             inspectHoldTask?.cancel()
             edgePanTask?.cancel()
         }
+        // a touch the system cancelled ends here, as `onEnded` would have ended it
+        .onChange(of: isTouchDown) { _, down in
+            if !down { endTouch() }
+        }
+        .onChange(of: isPinchDown) { _, down in
+            if !down { endPinch() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase != .active else { return }
+            momentumTask?.cancel()
+            endTouch()
+            endPinch()
+        }
         .onChange(of: scrollPosition) {
             updateRenderWindow()
         }
@@ -243,9 +264,10 @@ extension MainChartView {
     // Pane splits of the chart's own allocation, preserving the proportions
     // of the previous screen-height fractions (0.05 / 0.33 / 0.12 = 10% /
     // 66% / 24% of the 50% chart block).
-    var basalHeight: CGFloat { chartHeight * 0.10 }
-    var mainHeight: CGFloat { chartHeight * 0.66 }
-    var cobIobHeight: CGFloat { chartHeight * 0.24 }
+    // Simple Home Screen: no basal pane, and of the bottom pane only the strip with the hour labels
+    var basalHeight: CGFloat { state.simpleHomeScreen ? 0 : chartHeight * 0.10 }
+    var mainHeight: CGFloat { state.simpleHomeScreen ? chartHeight * 0.92 : chartHeight * 0.66 }
+    var cobIobHeight: CGFloat { state.simpleHomeScreen ? chartHeight * 0.08 : chartHeight * 0.24 }
 
     private var windowSeconds: TimeInterval {
         max(renderWindowEnd.timeIntervalSince(renderWindowStart), 1)
@@ -308,6 +330,13 @@ extension MainChartView {
         return state.glucoseFromPersistence.first { $0.date.map(range.contains) ?? false }
     }
 
+    /// A reading the sensor marked unreliable under the scrub, where no stored reading is: the scrub stops on it as on
+    /// any other, and Home's readout shows it with its warning sign.
+    var selectedUnsure: UnsureGlucose? {
+        guard selectedGlucose == nil, let selection = selection else { return nil }
+        return ChartSelectionLookup.unsure(at: selection, in: UnsureGlucoseStore.shared.readings)
+    }
+
     private func findDetermination(in range: ClosedRange<Date>) -> OrefDetermination? {
         let now = Date.now
         return state.enactedAndNonEnactedDeterminations.first {
@@ -338,7 +367,11 @@ extension MainChartView {
     }
 
     private func glucoseYPosition(for glucose: GlucoseStored) -> CGFloat {
-        let value = units == .mgdL ? Decimal(glucose.glucose) : Decimal(glucose.glucose).asMmolL
+        glucoseYPosition(mgdl: Int(glucose.glucose))
+    }
+
+    private func glucoseYPosition(mgdl: Int) -> CGFloat {
+        let value = units == .mgdL ? Decimal(mgdl) : Decimal(mgdl).asMmolL
         let domain = paddedGlucoseYDomain
         let span = domain.upperBound - domain.lowerBound
         let fraction = span == 0 ? 0.5 :
@@ -385,18 +418,32 @@ extension MainChartView {
 
     /// Vertical indicator + point highlights for the selection, positioned with the same
     /// linear maps the canvas uses. The readout itself is Home's (`ChartSelectionRow`).
+    /// Where the selection's marker sits: a stored reading, or else a reading the sensor marked unreliable (hollow,
+    /// orange, as it is drawn).
+    private var selectionPoint: (date: Date, y: CGFloat, color: Color, unsure: Bool)? {
+        if let selectedGlucose, let date = selectedGlucose.date {
+            let color = selectionMarkColor(
+                for: selectedGlucose,
+                highGlucose: highGlucose,
+                lowGlucose: lowGlucose,
+                currentGlucoseTarget: currentGlucoseTarget,
+                glucoseColorScheme: glucoseColorScheme
+            )
+            return (date, glucoseYPosition(for: selectedGlucose), color, false)
+        }
+        if let selectedUnsure {
+            return (selectedUnsure.date, glucoseYPosition(mgdl: selectedUnsure.mgdl), Color.orange, true)
+        }
+        return nil
+    }
+
     @ViewBuilder private var selectionOverlay: some View {
-        if let selectedGlucose, let selectionDate = selectedGlucose.date {
+        if let point = selectionPoint {
+            let selectionDate = point.date
             let x = xPosition(for: selectionDate)
             if x >= 0, x <= viewportWidth {
-                let markColor = selectionMarkColor(
-                    for: selectedGlucose,
-                    highGlucose: highGlucose,
-                    lowGlucose: lowGlucose,
-                    currentGlucoseTarget: currentGlucoseTarget,
-                    glucoseColorScheme: glucoseColorScheme
-                )
-                let glucoseY = glucoseYPosition(for: selectedGlucose)
+                let markColor = point.color
+                let glucoseY = point.y
 
                 // Vertical indicator through all three panes.
                 Rectangle()
@@ -404,19 +451,25 @@ extension MainChartView {
                     .frame(width: 2, height: stackHeight)
                     .position(x: x, y: stackHeight / 2)
 
-                // Selected glucose highlight.
-                Circle().fill(markColor)
-                    .frame(width: 15, height: 15)
-                    .position(x: x, y: glucoseY)
-                Circle().fill(Color.primary)
-                    .frame(width: 6, height: 6)
-                    .position(x: x, y: glucoseY)
+                // Selected glucose highlight; an unreliable reading's stays hollow, as its dot.
+                if point.unsure {
+                    Circle().strokeBorder(markColor, lineWidth: 3)
+                        .frame(width: 15, height: 15)
+                        .position(x: x, y: glucoseY)
+                } else {
+                    Circle().fill(markColor)
+                        .frame(width: 15, height: 15)
+                        .position(x: x, y: glucoseY)
+                    Circle().fill(Color.primary)
+                        .frame(width: 6, height: 6)
+                        .position(x: x, y: glucoseY)
+                }
 
                 // Selected COB / (scaled) IOB dots on the bottom pane, at the
                 // determination's own timestamp: the lookup picks the newest
                 // determination within ±150 s of the scrub point, so drawing its
                 // value at the rule's x floats the dot off the stepped line.
-                if let selectedCOBValue {
+                if !state.simpleHomeScreen, let selectedCOBValue {
                     let dotX = xPosition(for: selectedCOBValue.deliverAt ?? selectionDate)
                     let y = cobIobYPosition(forChartValue: Double(selectedCOBValue.cob))
                     Circle().fill(Color.orange.opacity(0.8))
@@ -426,7 +479,7 @@ extension MainChartView {
                         .frame(width: 6, height: 6)
                         .position(x: dotX, y: y)
                 }
-                if let selectedIOBValue {
+                if !state.simpleHomeScreen, let selectedIOBValue {
                     let dotX = xPosition(for: selectedIOBValue.deliverAt ?? selectionDate)
                     let scaled = MainChartHelper.scaledIobAmount(selectedIOBValue.iob?.doubleValue ?? 0)
                     let y = cobIobYPosition(forChartValue: scaled)
@@ -504,6 +557,7 @@ extension MainChartView {
     /// ever re-lays the canvas.
     private var panAndInspectGesture: some Gesture {
         DragGesture(minimumDistance: 0)
+            .updating($isTouchDown) { _, down, _ in down = true }
             .onChanged { value in
                 momentumTask?.cancel()
                 guard !isPinching else {
@@ -567,6 +621,25 @@ extension MainChartView {
             }
     }
 
+    /// Clears what a finger on the chart leaves behind, for a touch that ended without `onEnded`. Momentum a
+    /// finished flick started is left running.
+    private func endTouch() {
+        inspectHoldTask?.cancel()
+        edgePanTask?.cancel()
+        if selection != nil { selection = nil }
+        touchDownTime = nil
+        isInspectLatched = false
+        lastTouchLocation = nil
+        panBaseline = nil
+    }
+
+    /// A pinch the system cancelled: the preview un-stretches without committing a zoom.
+    private func endPinch() {
+        guard pinchAnchor != nil else { return }
+        pinchScale = 1
+        pinchAnchor = nil
+    }
+
     /// Arms the inspect hold: after `Config.inspectHoldDelay`, if the touch is still down
     /// and has neither become a pan nor a pinch, latch into inspect mode at the finger's
     /// last known position — with a haptic tick so the mode change is felt.
@@ -614,6 +687,7 @@ extension MainChartView {
     private func hasGlucoseReading(near date: Date) -> Bool {
         let range = date.addingTimeInterval(-150) ... date.addingTimeInterval(150)
         return state.glucoseFromPersistence.contains { $0.date.map(range.contains) ?? false }
+            || ChartSelectionLookup.unsure(at: date, in: UnsureGlucoseStore.shared.readings) != nil
     }
 
     /// While scrubbing, a finger resting in the viewport's edge zones auto-pans the chart
@@ -679,6 +753,7 @@ extension MainChartView {
     /// grid (`Config.zoomStepRatio`) to bound the number of re-layouts per pinch.
     private var magnifyGesture: some Gesture {
         MagnifyGesture(minimumScaleDelta: 0.01)
+            .updating($isPinchDown) { _, down, _ in down = true }
             .onChanged { value in
                 momentumTask?.cancel()
                 if pinchAnchor == nil {
@@ -826,6 +901,9 @@ struct MainChartCanvas: View {
 
     @State var basalProfiles: [BasalProfile] = []
     @State var preparedTempBasals: [PreparedTempBasal] = []
+    /// The sensor's unreliable readings, drawn as hollow dots. Observed here, in the canvas that draws them: its
+    /// `.equatable()` skips updates from the parent, while this object's changes still redraw it.
+    @ObservedObject var unsureStore = UnsureGlucoseStore.shared
     /// Cached, not computed: Swift Charts reads this once per mark, so rescanning both series per read is quadratic.
     @State var basalDomainMax: Double = 0.1
 
@@ -849,6 +927,16 @@ struct MainChartCanvas: View {
         state.glucoseFromPersistence.filter { entry in
             guard let date = entry.date else { return false }
             return date >= windowStart && date <= windowEnd
+        }
+    }
+
+    // Yesterday's readings, shifted forward 24h to align with today's clock time,
+    // filtered to the render window like the other `windowed*` arrays above.
+    var windowedPreviousDayGlucose: [GlucoseStored] {
+        state.glucoseFromPersistenceYesterday.filter { entry in
+            guard let date = entry.date else { return false }
+            let shiftedDate = date.addingTimeInterval(24 * 60 * 60)
+            return shiftedDate >= windowStart && shiftedDate <= windowEnd
         }
     }
 
@@ -886,7 +974,7 @@ struct MainChartCanvas: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            basalChart
+            if !state.simpleHomeScreen { basalChart }
             mainChart
             cobIobChart
         }
@@ -894,8 +982,6 @@ struct MainChartCanvas: View {
         .coordinateSpace(name: Self.coordinateSpaceName)
         .onAppear {
             calculateTempBasals()
-            // without pump history nothing else fills the profile line
-            calculateBasals()
         }
     }
 }
@@ -943,6 +1029,17 @@ extension MainChartCanvas {
                 viewContext: context
             )
 
+            WeekendProfileChartView(
+                state: state,
+                units: state.units,
+                viewContext: context
+            )
+
+            PreviousDayGlucoseChartView(
+                glucoseData: windowedPreviousDayGlucose,
+                units: state.units
+            )
+
             InsulinView(
                 glucoseData: glucose,
                 insulinData: insulin,
@@ -959,15 +1056,23 @@ extension MainChartCanvas {
                     .asMmolL
             )
 
-            ForecastView(
-                preprocessedData: state.preprocessedData,
-                minForecast: state.minForecast,
-                maxForecast: state.maxForecast,
-                units: state.units,
-                maxValue: state.maxYAxisValue,
-                forecastDisplayType: state.forecastDisplayType,
-                lastDeterminationDate: state.determinationsFromPersistence.first?.deliverAt ?? .distantPast
+            // at the target, as an override without a target of its own
+            UntetheredSpansView(
+                y: state.units == .mgdL ? state.currentGlucoseTarget : state.currentGlucoseTarget.asMmolL,
+                now: state.timerDate
             )
+
+            if !state.simpleHomeScreen {
+                ForecastView(
+                    preprocessedData: state.preprocessedData,
+                    minForecast: state.minForecast,
+                    maxForecast: state.maxForecast,
+                    units: state.units,
+                    maxValue: state.maxYAxisValue,
+                    forecastDisplayType: state.forecastDisplayType,
+                    lastDeterminationDate: state.determinationsFromPersistence.first?.deliverAt ?? .distantPast
+                )
+            }
 
             GlucoseChartView(
                 glucoseData: glucose,
@@ -976,7 +1081,8 @@ extension MainChartCanvas {
                 lowGlucose: state.lowGlucose,
                 currentGlucoseTarget: state.currentGlucoseTarget,
                 isSmoothingEnabled: state.isSmoothingEnabled,
-                glucoseColorScheme: state.glucoseColorScheme
+                glucoseColorScheme: state.glucoseColorScheme,
+                unsureData: unsureStore.readings
             )
         }
         .frame(width: canvasWidth, height: mainHeight)
@@ -991,6 +1097,133 @@ extension MainChartCanvas {
             "zt": Color.zt,
             "cob": Color.orange
         ])
+        .chartOverlay { proxy in
+            // c342: with the Christmas look, a sleigh rides along the last hours of the curve now and then
+            if state.christmasLook, ChristmasSeason.isNow(state.timerDate) {
+                SleighRideOverlay(
+                    proxy: proxy,
+                    points: glucose.compactMap { item -> (date: Date, value: Decimal)? in
+                        guard let date = item.date, !item.isManual else { return nil }
+                        let value = units == .mgdL ? Decimal(item.glucose) : Decimal(item.glucose).asMmolL
+                        return (date, value)
+                    }
+                )
+            }
+        }
+    }
+}
+
+// MARK: - Christmas look: the sleigh
+
+/// c342: two reindeer and a sleigh with Santa ride along the last 3 hours of the glucose curve to the newest reading,
+/// in about 10 s, tilting with the curve; then a minute's pause, so nothing redraws in between. Only with the
+/// Christmas look in season, never with Reduce Motion. Decorative only: never takes a touch, hidden from VoiceOver.
+struct SleighRideOverlay: View {
+    let proxy: ChartProxy
+    let points: [(date: Date, value: Decimal)]
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var rideStart: Date?
+
+    static let rideSeconds: TimeInterval = 10
+    static let pauseSeconds: TimeInterval = 60
+    static let span: TimeInterval = 3 * 60 * 60
+
+    var body: some View {
+        GeometryReader { geo in
+            if let rideStart, !reduceMotion, let plotAnchor = proxy.plotFrame {
+                let path = screenPath(origin: geo[plotAnchor].origin)
+                if path.count >= 2 {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+                        let progress: Double = context.date.timeIntervalSince(rideStart) / Self.rideSeconds
+                        if progress >= 0, progress <= 1, let spot = Self.spot(along: path, at: progress) {
+                            team
+                                .rotationEffect(.radians(spot.angle))
+                                .position(spot.point)
+                        }
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task { await ride() }
+    }
+
+    /// A ride, then a pause, for as long as the chart shows.
+    private func ride() async {
+        try? await Task.sleep(nanoseconds: 3_000_000_000)
+        while !Task.isCancelled {
+            rideStart = Date()
+            try? await Task.sleep(nanoseconds: UInt64((Self.rideSeconds + 0.5) * 1_000_000_000))
+            rideStart = nil
+            try? await Task.sleep(nanoseconds: UInt64(Self.pauseSeconds * 1_000_000_000))
+        }
+    }
+
+    /// The readings of the last 3 hours in the chart's own coordinates, oldest first.
+    private func screenPath(origin: CGPoint) -> [CGPoint] {
+        let sorted = points.sorted { $0.date < $1.date }
+        guard let newest = sorted.last?.date else { return [] }
+        let from = newest.addingTimeInterval(-Self.span)
+        var path: [CGPoint] = []
+        for point in sorted where point.date >= from {
+            guard let x = proxy.position(forX: point.date), let y = proxy.position(forY: point.value) else { continue }
+            path.append(CGPoint(x: origin.x + x, y: origin.y + y))
+        }
+        return path
+    }
+
+    /// The place and tilt at `progress` (0...1) of the way along `path`.
+    static func spot(along path: [CGPoint], at progress: Double) -> (point: CGPoint, angle: Double)? {
+        guard path.count >= 2 else { return nil }
+        var lengths: [Double] = []
+        var total: Double = 0
+        for index in 1 ..< path.count {
+            let dx = Double(path[index].x - path[index - 1].x)
+            let dy = Double(path[index].y - path[index - 1].y)
+            let length = (dx * dx + dy * dy).squareRoot()
+            lengths.append(length)
+            total += length
+        }
+        guard total > 0 else { return nil }
+        var remaining: Double = min(max(progress, 0), 1) * total
+        for index in 0 ..< lengths.count {
+            let length = lengths[index]
+            if remaining <= length || index == lengths.count - 1 {
+                let start = path[index]
+                let end = path[index + 1]
+                let fraction: Double = length > 0 ? min(remaining / length, 1) : 0
+                let x = Double(start.x) + Double(end.x - start.x) * fraction
+                let y = Double(start.y) + Double(end.y - start.y) * fraction
+                let rawAngle: Double = atan2(Double(end.y - start.y), Double(end.x - start.x))
+                let angle: Double = min(max(rawAngle, -0.6), 0.6)
+                return (CGPoint(x: x, y: y), angle)
+            }
+            remaining -= length
+        }
+        return nil
+    }
+
+    /// Reindeer in front (turned to face the way they go), the sleigh with Santa behind, just above the curve.
+    private var team: some View {
+        HStack(spacing: -3) {
+            ZStack {
+                Text("🎅")
+                    .font(.system(size: 11))
+                    .offset(x: 1, y: -7)
+                // the emoji sleigh faces left; turned, it runs ahead of Santa like the reindeer
+                Text("🛷")
+                    .scaleEffect(x: -1, y: 1)
+            }
+            Text("🦌")
+                .scaleEffect(x: -1, y: 1)
+            Text("🦌")
+                .scaleEffect(x: -1, y: 1)
+        }
+        .font(.system(size: 15))
+        .fixedSize()
+        .offset(y: -13)
     }
 }
 

@@ -153,8 +153,18 @@ extension UserInterfaceSettings {
                     header: Text("Home View Settings"),
                     content: {
                         VStack {
+                            Toggle("Simple Home Screen", isOn: $state.simpleHomeScreen)
+                            Text(
+                                "Only glucose, insulin on board and treatments: no basal or COB/IOB graphs, no forecast, no COB and no eventual glucose."
+                            )
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.bottom)
                             Toggle("Show X-Axis Grid Lines", isOn: $state.xGridLines)
-                            Toggle("Show Y-Axis Grid Lines", isOn: $state.yGridLines).padding(.top)
+                            Toggle("Show Y-Axis Grid Lines", isOn: $state.yGridLines)
+                            Toggle("Show Previous Day's BG", isOn: $state.showPreviousDayGlucose).padding(.top)
 
                             HStack(alignment: .center) {
                                 Text(
@@ -185,6 +195,54 @@ extension UserInterfaceSettings {
                         }.padding(.vertical)
                     }
                 ).settingsSearchTarget(label: String(localized: "Show X-Axis Grid Lines"))
+
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle("Christmas Look", isOn: $state.christmasLook)
+                        Text(
+                            "From 1 December to 6 January, snow falls behind the Home screen and the glucose bubble becomes a Christmas tree in the color of your glucose. No snow with Reduce Motion on."
+                        )
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }.padding(.vertical)
+                }
+                    .settingsSearchTarget(label: String(localized: "Christmas Look"))
+
+                Section {
+                    VStack {
+                        Toggle("Show Trend Animation", isOn: $state.showTrendAnimation)
+
+                        HStack(alignment: .center) {
+                            Text(
+                                "Briefly show an animated icon (rocket, plane, UFO, or parachute) when the glucose trend changes."
+                            )
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .lineLimit(nil)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            Spacer()
+                            Button(
+                                action: {
+                                    hintLabel = String(localized: "Show Trend Animation")
+                                    selectedVerboseHint =
+                                        AnyView(
+                                            Text(
+                                                "When enabled, a short animation (rocket, plane, UFO, or parachute) plays on the Home screen to reflect a rapidly rising or falling glucose trend."
+                                            )
+                                        )
+                                    shouldDisplayHint.toggle()
+                                },
+                                label: {
+                                    HStack {
+                                        Image(systemName: "questionmark.circle").accessibilityLabel(Text("More information"))
+                                    }
+                                }
+                            ).buttonStyle(BorderlessButtonStyle())
+                        }.padding(.top)
+                    }.padding(.vertical)
+                }.settingsSearchTarget(label: String(localized: "Show Trend Animation"))
 
                 SettingInputSection(
                     decimalValue: $decimalPlaceholder,

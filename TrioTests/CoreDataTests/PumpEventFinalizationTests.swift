@@ -170,6 +170,40 @@ import Testing
         #expect(abs(programmed - 5.0) < 0.0001, "Programmed amount must survive finalization")
     }
 
+    @Test("An interrupted bolus keeps the amount the pump reports, off the bolus increment")
+    func testInterruptedBolusKeepsItsOwnAmount() async throws {
+        let date = Date().addingTimeInterval(-5.minutes.timeInterval)
+
+        // A pump takes a bolus in whole increments but stops where the
+        // occlusion stopped it, so what it delivered is not on that grid.
+        try await storage.storePumpEvents(
+            [bolusEvent(date: date, units: 1.5, syncIdentifier: "bolus-cut", isMutable: true)],
+            replacePendingEvents: false
+        )
+        try await storage.storePumpEvents(
+            [bolusEvent(date: date, units: 1.5, deliveredUnits: 1.48, syncIdentifier: "bolus-cut", isMutable: false)],
+            replacePendingEvents: false
+        )
+
+        let row = try await fetchAllEvents().first
+        #expect(row?.bolus?.amount as? Decimal == 1.48, "The amount must be what the pump delivered")
+        #expect(row?.bolus?.programmedAmount as? Decimal == 1.5, "The programmed amount is what was asked for")
+    }
+
+    @Test("A bolus stored in one pass keeps the amount the pump reports")
+    func testFirstPassKeepsItsOwnAmount() async throws {
+        let date = Date().addingTimeInterval(-5.minutes.timeInterval)
+
+        try await storage.storePumpEvents(
+            [bolusEvent(date: date, units: 1.5, deliveredUnits: 1.48, syncIdentifier: "bolus-once", isMutable: false)],
+            replacePendingEvents: false
+        )
+
+        let row = try await fetchAllEvents().first
+        #expect(row?.bolus?.amount as? Decimal == 1.48, "The amount must be what the pump delivered")
+        #expect(row?.bolus?.programmedAmount as? Decimal == 1.5, "The programmed amount is what was asked for")
+    }
+
     @Test("Finalizing an uploaded bolus with changed delivery resets the NS upload flag") func testChangedFinalizationResetsNSFlag(
     ) async throws {
         let date = Date().addingTimeInterval(-5.minutes.timeInterval)
@@ -455,6 +489,47 @@ import Testing
         #expect(events.count == 1, "Re-asserted event must survive as a single row")
         #expect(events.first?.syncIdentifier == storedIdentifier("tbr-live"))
         #expect(events.first?.isMutable == true)
+    }
+
+    @Test("Doses the watch still runs survive the phone's pending report") func testWatchPendingDosesSurvivePurge() async throws {
+        let start = Date().addingTimeInterval(-20.minutes.timeInterval)
+        // an epoch no real session uses, removed again whatever the outcome
+        let epoch = -1
+        let held = storedIdentifier("tbr-watch")
+        UntetheredGate.update { $0.watchPendingDoses[epoch] = [held] }
+        defer { UntetheredGate.update { $0.watchPendingDoses[epoch] = nil } }
+
+        // the watch's zero temp, still running when it handed the pump back
+        try await storage.storePumpEvents(
+            [tempBasalEvent(
+                start: start,
+                end: start.addingTimeInterval(120.minutes.timeInterval),
+                rate: 0,
+                syncIdentifier: "tbr-watch",
+                isMutable: true
+            )],
+            replacePendingEvents: false
+        )
+        // and one of the phone's own that it no longer reports
+        try await storage.storePumpEvents(
+            [tempBasalEvent(
+                start: start.addingTimeInterval(-30.minutes.timeInterval),
+                end: start,
+                rate: 1.0,
+                syncIdentifier: "tbr-phone-orphan",
+                isMutable: true
+            )],
+            replacePendingEvents: false
+        )
+        // the phone's pump manager, back in control, reports what it knows
+        try await storage.storePumpEvents(
+            [bolusEvent(date: Date(), units: 0.5, deliveredUnits: 0.5, syncIdentifier: "bolus-phone", isMutable: false)],
+            replacePendingEvents: true
+        )
+
+        let identifiers = try await fetchAllEvents().compactMap(\.syncIdentifier)
+        #expect(identifiers.contains(storedIdentifier("tbr-watch")), "The watch's running dose is not the phone's to withdraw")
+        #expect(!identifiers.contains(storedIdentifier("tbr-phone-orphan")), "The phone's own orphan is still purged")
     }
 
     // MARK: - History query date (LoopKit DoseStore rule)

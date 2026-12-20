@@ -5,6 +5,7 @@ import LoopKit
 import LoopKitUI
 import Swinject
 import UIKit
+import WatchConnectivity
 
 protocol NightscoutManager: GlucoseSource {
     func fetchGlucose(since date: Date) async -> [BloodGlucose]
@@ -20,10 +21,22 @@ protocol NightscoutManager: GlucoseSource {
     func uploadTempTargets() async
     func uploadProfiles() async throws
     @discardableResult func uploadNoteTreatment(note: String) async -> Bool
+    func uploadWeekendProfileEvent(_ event: NightscoutExercise, replacingPrevious: Bool) async
+    /// The time the Apple Watch looped, as a note with its duration.
+    /// - Parameter end: nil while the watch still has the pump; uploaded again with it at the end, which replaces it
+    @discardableResult func uploadUntetheredSession(from start: Date, to end: Date?) async -> Bool
     /// Uploads the profile switches and the profile document that have not reached Nightscout yet.
     func uploadTherapyProfiles() async
     func importSettings() async -> FetchedNightscoutProfileStore?
     var cgmURL: URL? { get }
+    /// Past loops, each as its own device status at its own time, so Nightscout's history shows their forecasts.
+    @discardableResult func uploadDeterminationHistory(_ determinations: [Determination]) async -> Bool
+    /// The newest loop in Nightscout, whichever device uploaded it; nil without Nightscout or when the fetch failed.
+    func fetchNewestDeviceStatusDate() async -> Date?
+}
+
+extension NightscoutManager {
+    func fetchNewestDeviceStatusDate() async -> Date? { nil }
 }
 
 final class BaseNightscoutManager: NightscoutManager, Injectable {
@@ -318,6 +331,15 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
     /// before ending their background task. Uploads are serialized per pipeline, so these
     /// may fire alongside the Core Data triggers for the same change without double-uploading.
     func setupNotification() {
+        // the sensor's unreliable readings go up as their own treatments, for LoopFollow to show greyed
+        UnsureGlucoseStore.shared.$readings
+            .dropFirst()
+            .sink { [weak self] readings in
+                guard let self = self else { return }
+                Task { await self.uploadUnsureGlucose(readings) }
+            }
+            .store(in: &subscriptions)
+
         Foundation.NotificationCenter.default.publisher(for: .willUpdateOverrideConfiguration)
             .sink { [weak self] _ in
                 guard let self = self else { return }
@@ -430,6 +452,16 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
         } catch {
             warning(.nightscout, "Carbs fetch failed", error: error)
             return ([], nil)
+        }
+    }
+
+    func fetchNewestDeviceStatusDate() async -> Date? {
+        guard let nightscout = nightscoutAPI, isNetworkReachable else { return nil }
+        do {
+            return try await nightscout.fetchNewestDeviceStatusDate()
+        } catch {
+            warning(.nightscout, "Device status fetch failed", error: error)
+            return nil
         }
     }
 
@@ -677,17 +709,51 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
         // Gather all relevant data for OpenAPS Status
         let iob = await fetchedIOBEntry
 
-        let suggestedToUpload = modifiedSuggestedDetermination ?? lastSuggestedDetermination
-        let enactedToUpload = fetchedEnactedDetermination ?? lastEnactedDetermination
+        // The phone's IOB file is written by its own loop. During an untethered session the watch loops and the phone
+        // doesn't, so the file keeps the phone's last IOB from before the session: on 27 October a follower saw one IOB
+        // for ten hours. A loop newer than the file goes with its own IOB, as a loop synced from the watch is uploaded.
+        let loopToUpload = fetchedEnactedDetermination ?? fetchedSuggestedDetermination
+        var iobToUpload = iob?.first
+        // the forecast starts from the file's IOB: with the loop's IOB in its place, a stale forecast would contradict it
+        var iobForecastToUpload = iob.flatMap { $0.count > 1 ? NightscoutIOBForecast($0) : nil }
+        if let loopToUpload, let loopIOB = loopToUpload.iob,
+           let loopTime = loopToUpload.timestamp ?? loopToUpload.deliverAt,
+           (iobToUpload?.time ?? .distantPast) < loopTime.addingTimeInterval(-5 * 60)
+        {
+            iobToUpload = IOBEntry(
+                iob: loopIOB, activity: 0, basaliob: 0, bolusiob: 0, netbasalinsulin: 0, bolusinsulin: 0,
+                iobWithZeroTemp: nil, lastBolusTime: nil, lastTemp: nil, time: loopTime
+            )
+            iobForecastToUpload = nil
+        }
+
+        let mmol = settingsManager.settings.units == .mmolL
+        var suggestedToUpload = BoostRecord.withSummary(
+            modifiedSuggestedDetermination ?? lastSuggestedDetermination, delivered: false, mmol: mmol
+        )
+        let enactedSource = fetchedEnactedDetermination ?? lastEnactedDetermination
+        var enactedToUpload = BoostRecord.withSummary(
+            enactedSource, delivered: enactedSource?.received == true, mmol: mmol
+        )
+        let suggestedRecord = BoostRecord.forUpload(
+            suggestedToUpload, enacted: false, preferences: settingsManager.preferences, now: Date()
+        )
+        let enactedRecord = BoostRecord.forUpload(
+            enactedToUpload, enacted: true, preferences: settingsManager.preferences, now: Date()
+        )
+        suggestedToUpload?.boost = suggestedRecord
+        enactedToUpload?.boost = enactedRecord
+        // The settings travel once per devicestatus.
+        if suggestedToUpload?.boost?.settings != nil { enactedToUpload?.boost?.settings = nil }
 
         let openapsStatus = OpenAPSStatus(
-            iob: iob?.first,
+            iob: iobToUpload,
             suggested: suggestedToUpload,
             enacted: settingsManager.settings.dosingMode.automation != .off ? enactedToUpload : nil,
             version: Bundle.main.releaseVersionNumber ?? "Unknown",
             recommendedBolus: recommendedBolus,
             dosingMode: settingsManager.settings.dosingMode.rawValue,
-            iobForecast: iob.flatMap { $0.count > 1 ? NightscoutIOBForecast($0) : nil }
+            iobForecast: iobForecastToUpload
         )
 
         debug(
@@ -719,12 +785,15 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
             openaps: openapsStatus,
             pump: pump,
             uploader: uploader,
+            // the loop's own time: a backlog uploaded newest first still leaves Nightscout on the newest loop
+            created_at: fetchedEnactedDetermination?.timestamp ?? modifiedSuggestedDetermination?.deliverAt,
             watchBattery: settingsManager.settings.watchBatteryToNightscout ? WatchBatteryStore.latest : nil
         )
 
         do {
             try await nightscout.uploadDeviceStatus(status)
             info(.nightscout, "Device status uploaded")
+            BoostRecord.settingsSent([openapsStatus.suggested?.boost, openapsStatus.enacted?.boost], now: Date())
 
             if let enacted = fetchedEnactedDetermination {
                 await updateOrefDeterminationAsUploaded([enacted])
@@ -746,6 +815,76 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
         } catch {
             warning(.nightscout, "Device status upload failed", error: error)
         }
+    }
+
+    /// Past loops synced from the untethered watch. Each status carries that loop's IOB, reservoir and forecast and
+    /// its own time; the phone's current IOB, pump status and battery belong only to the live status.
+    @discardableResult func uploadDeterminationHistory(_ determinations: [Determination]) async -> Bool {
+        guard let nightscout = nightscoutAPI, isUploadEnabled else { return false }
+        let units = settingsManager.settings.units
+        let automates = settingsManager.settings.dosingMode.automation != .off
+        let bolusIncrement = settingsManager.preferences.bolusIncrement
+        let sorted = determinations.sorted(by: { ($0.deliverAt ?? .distantPast) < ($1.deliverAt ?? .distantPast) })
+        // c308: while the watch has the pump the phone has no loop of its own, so its live status (with both
+        // batteries) never goes up: the newest of the watch's loops, if recent, carries them instead (10 December:
+        // no battery in Nightscout for the second and third testers, who are mostly in watch mode)
+        let batteryLevel = await UIDevice.current.batteryLevel
+        let batteryState = await UIDevice.current.batteryState
+        for (index, var determination) in sorted.enumerated() {
+            let enactedAt = determination.received == true ? determination.timestamp : nil
+            let time = enactedAt ?? determination.deliverAt ?? Date()
+            let isLive = index == sorted.count - 1 && Date().timeIntervalSince(time) < 10 * 60
+            if units == .mmolL {
+                determination.reason = parseReasonGlucoseValuesToMmolL(determination.reason)
+                determination.current_target = determination.current_target?.asMmolL
+                determination.minGuardBG = determination.minGuardBG?.asMmolL
+                determination.minPredBG = determination.minPredBG?.asMmolL
+                determination.threshold = determination.threshold?.asMmolL
+            }
+            var suggested = determination
+            suggested.timestamp = determination.deliverAt
+            let iob = determination.iob.map {
+                IOBEntry(
+                    iob: $0, activity: 0, basaliob: 0, bolusiob: 0, netbasalinsulin: 0, bolusinsulin: 0,
+                    iobWithZeroTemp: nil, lastBolusTime: nil, lastTemp: nil, time: time
+                )
+            }
+            let status = NightscoutStatus(
+                device: NightscoutTreatment.local,
+                openaps: OpenAPSStatus(
+                    iob: iob,
+                    suggested: suggested,
+                    enacted: automates && enactedAt != nil ? determination : nil,
+                    version: Bundle.main.releaseVersionNumber ?? "Unknown",
+                    recommendedBolus: nil,
+                    dosingMode: settingsManager.settings.dosingMode.rawValue
+                ),
+                pump: NSPumpStatus(
+                    clock: time,
+                    battery: nil,
+                    reservoir: determination.reservoir,
+                    status: nil,
+                    bolusIncrement: bolusIncrement
+                ),
+                uploader: isLive && batteryLevel >= 0
+                    ? Uploader(
+                        batteryVoltage: nil,
+                        battery: Int(batteryLevel * 100),
+                        isCharging: batteryState == .charging || batteryState == .full
+                    )
+                    : nil,
+                created_at: time,
+                watchBattery: isLive && settingsManager.settings.watchBatteryToNightscout ? WatchBatteryStore.latest : nil
+            )
+            do {
+                try await nightscout.uploadDeviceStatus(status)
+            } catch {
+                debug(.nightscout, "Past device status upload failed: \(error)")
+                return false
+            }
+        }
+        debug(.nightscout, "Uploaded \(determinations.count) past device status(es)")
+        return true
     }
 
     private func updateOrefDeterminationAsUploaded(_ determination: [Determination]) async {
@@ -853,6 +992,9 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
                     teamID: teamID,
                     expirationDate: expireDate,
                     remoteCommands: remoteCommands,
+                    watchDeviceToken: UserDefaults.standard.string(forKey: BaseWatchManager.watchPushTokenKey),
+                    watchBundleIdentifier: UserDefaults.standard.string(forKey: BaseWatchManager.watchPushTokenKey) == nil
+                        ? nil : bundleIdentifier + ".watchkitapp",
                     profileEditLimits: profileEditLimits,
                     scheduledSwitches: scheduledSwitches,
                     scheduledSwitchesFingerprint: scheduledSwitches.fingerprint
@@ -959,7 +1101,9 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
         }
 
         do {
-            let new = try await readingsNightscoutLacks(glucose, nightscout: nightscout)
+            let lacking = try await readingsNightscoutLacks(glucose, nightscout: nightscout)
+            let new = holdingForWatchCopy(lacking)
+            let held = Set(lacking.map(\.id)).subtracting(new.map(\.id))
 
             // Upload in Batches of 100
             for chunk in new.chunks(ofCount: 100) {
@@ -967,19 +1111,24 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
             }
 
             // If successful, update the isUploadedToNS property of the GlucoseStored objects
-            await updateGlucoseAsUploaded(glucose)
+            // held readings stay to upload: the next round checks Nightscout for the watch's copy again
+            await updateGlucoseAsUploaded(glucose.filter { !held.contains($0.id) })
 
             info(.nightscout, "Uploaded \(new.count) glucose values" + (
-                new.count < glucose.count ?
-                    ", \(glucose.count - new.count) already in Nightscout from the watch" : ""
-            ))
+                lacking.count < glucose.count ?
+                    ", \(glucose.count - lacking.count) already in Nightscout from the watch" : ""
+            ) + (held.isEmpty ? "" : ", \(held.count) waiting for the watch's copy"))
         } catch {
             warning(.nightscout, "Upload of \(glucose.count) glucose values failed", error: error)
         }
     }
 
+    /// While the watch uploads to Nightscout (watch mode's Upload to Nightscout From the Watch, or the watch's own
+    /// readings with Upload Watch Readings), the readings Nightscout doesn't have yet: the watch's copy of a reading
+    /// can reach Nightscout before the iPhone's, with timestamps a few seconds apart; Nightscout would keep both.
+    /// Without either setting, all of them, without asking Nightscout.
     private func readingsNightscoutLacks(_ glucose: [BloodGlucose], nightscout: NightscoutAPI) async throws -> [BloodGlucose] {
-        guard settingsManager.settings.uploadWatchReadingsToNightscout,
+        guard settingsManager.settings.nightscoutUploadWatch || settingsManager.settings.uploadWatchReadingsToNightscout,
               let oldest = glucose.map(\.dateString).min()
         else { return glucose }
         let existing = try await nightscout.fetchLastGlucose(sinceDate: oldest.addingTimeInterval(-Self.sameReading))
@@ -987,8 +1136,35 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
         return Self.readings(glucose, notIn: existing)
     }
 
+    /// c347: while the watch has the pump and uploads, a reading too young for the watch's copy to be in yet waits for
+    /// the next round, which checks Nightscout again. Uploaded first here, the watch's copy came seconds later and
+    /// Nightscout had the reading twice (fourth tester, 19 December, 16:00 and 16:55).
+    private func holdingForWatchCopy(_ readings: [BloodGlucose]) -> [BloodGlucose] {
+        // c350: the watch uploads only while it can't reach the phone (`uploadToNightscout`); in reach, nobody else
+        // uploads, and holding only made the reading 5 minutes late (code review, 20 December). c351: the phone's
+        // "reachable" needs the watch app running, which it mostly isn't; a watch that sent anything lately reaches
+        // the phone, so it doesn't upload either (second code review, 20 December).
+        let heardLately = WatchAppPresence.lastHeard.map { Date().timeIntervalSince($0) < Self.watchInReachWithin } ?? false
+        guard settingsManager.settings.nightscoutUploadWatch, !UntetheredGate.state.session.isIdle,
+              WCSession.isSupported(), !WCSession.default.isReachable, !heardLately
+        else { return readings }
+        let now = Date()
+        return readings.filter { now.timeIntervalSince($0.dateString) >= Self.watchCopyWait }
+    }
+
+    /// How long a reading waits for the watch's copy: the watch uploads within about a minute of a reading when it can,
+    /// and each new reading starts a round of the phone's that uploads what's still missing.
+    static let watchCopyWait: TimeInterval = 4 * 60
+
+    /// c351: anything from the watch this recent means it reaches the phone: the watch sends each loop's records
+    /// (about every 5 minutes) while it can.
+    static let watchInReachWithin: TimeInterval = 6 * 60
+
+    /// Nightscout has the reading when it has one this close: the watch's copy of a reading carries a timestamp a few
+    /// seconds apart from the phone's, and readings are 5 minutes apart.
     static let sameReading: TimeInterval = 150
 
+    /// The readings with no entry in `existing` within `sameReading`.
     static func readings(_ glucose: [BloodGlucose], notIn existing: [Date]) -> [BloodGlucose] {
         glucose.filter { reading in
             !existing.contains { abs($0.timeIntervalSince(reading.dateString)) < sameReading }
@@ -1359,6 +1535,51 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
         }
     }
 
+    /// Its own event type rather than an override's "Exercise": nothing reads it as a running override, and followers
+    /// (LoopFollow) show it as a band of its own, running while there is no duration yet. Nightscout keeps one treatment
+    /// per time and type, so the end's upload replaces the start's.
+    @discardableResult func uploadUntetheredSession(from start: Date, to end: Date?) async -> Bool {
+        let note = NightscoutTreatment(
+            duration: end.map { max(1, Int(($0.timeIntervalSince(start) / 60).rounded())) },
+            eventType: .nsUntethered,
+            createdAt: start,
+            enteredBy: NightscoutTreatment.local,
+            notes: String(localized: "Watch mode on Apple Watch"),
+            targetTop: nil,
+            targetBottom: nil
+        )
+        return await uploadNonCoreDataTreatments([note])
+    }
+
+    private static let unsureUploadedKey = "trio.unsureGlucoseUploadedUntil"
+
+    /// Readings the sensor marks unreliable, each as an "Unreliable Glucose" treatment: LoopFollow (exposed branches)
+    /// shows them greyed with a warning sign. Not entries: LoopFollow reads every entry but calibrations as a glucose
+    /// value, so an entry would show as a real reading in every LoopFollow; an unknown treatment type it skips.
+    /// Never in Nightscout's glucose, statistics or anything Trio downloads.
+    private func uploadUnsureGlucose(_ readings: [UnsureGlucose]) async {
+        guard isUploadEnabled, isUploadGlucoseEnabled, UnsureGlucoseStore.isEnabled else { return }
+        let uploadedUntil = UserDefaults.standard.object(forKey: Self.unsureUploadedKey) as? Date ?? .distantPast
+        let pending = readings.filter { $0.date > uploadedUntil }
+        guard let newest = pending.last?.date else { return }
+        let treatments = pending.map { reading in
+            NightscoutTreatment(
+                eventType: .nsUnreliableGlucose,
+                createdAt: reading.date,
+                enteredBy: NightscoutTreatment.local,
+                notes: String(localized: "Unreliable reading (sensor issue): \(reading.mgdl) mg/dL"),
+                targetTop: nil,
+                targetBottom: nil,
+                glucoseType: "Sensor",
+                glucose: String(reading.mgdl),
+                units: "mg/dl"
+            )
+        }
+        if await uploadNonCoreDataTreatments(treatments) {
+            UserDefaults.standard.set(newest, forKey: Self.unsureUploadedKey)
+        }
+    }
+
     // TODO: have this checked; this has never actually written anything to file; the entire logic of this function seems broken
     @discardableResult func uploadNoteTreatment(note: String) async -> Bool {
         let uploadedNotes = storage.retrieve(OpenAPS.Nightscout.uploadedNotes, as: [NightscoutTreatment].self) ?? []
@@ -1378,6 +1599,37 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
 //            await uploadTreatments([noteTreatment], fileToSave: OpenAPS.Nightscout.uploadedNotes)
         }
         return false
+    }
+
+    /// Posts a Weekend Profile run to Nightscout as an "Exercise" event -- the same eventType
+    /// Trio's own Overrides use (see `OverrideStorage`/`NightscoutExercise`) -- so any
+    /// Nightscout-based viewer that already understands Overrides (Loop Follow included) shows it
+    /// automatically, with the profile's name as the note. `event.enteredBy` is expected to carry a
+    /// marker distinct from a real Override's so it can still be told apart downstream.
+    ///
+    /// Weekend Profile has no fixed duration -- it's started and stopped by hand. It's started with
+    /// an indefinite ~30-day duration (matching the exact convention Trio's own indefinite Overrides
+    /// use, see `OverrideStorage.getOverrideRunsNotYetUploadedToNightscout`), then this is called
+    /// again when it's stopped with `replacingPrevious: true` and the real elapsed duration: this
+    /// deletes the original entry (matched by its `created_at`, which is unchanged between the two
+    /// calls) and reposts it with the corrected duration -- the same delete+repost trick Trio's own
+    /// Override system uses (`OverrideStorage.checkIfShouldDeleteNightscoutOverrideEntry`) to force
+    /// Nightscout-based viewers to re-render instead of keeping the stale indefinite duration.
+    func uploadWeekendProfileEvent(_ event: NightscoutExercise, replacingPrevious: Bool) async {
+        guard let nightscout = nightscoutAPI, isUploadEnabled else { return }
+
+        do {
+            if replacingPrevious, let createdAtString = event.created_at as? String {
+                // Best-effort: if the original indefinite-duration entry never made it up (e.g. the
+                // device was offline when Weekend Profile started), there's nothing to delete -- the
+                // repost below still leaves Nightscout with one correct entry either way.
+                try? await nightscout.deleteNightscoutOverride(withCreatedAt: createdAtString)
+            }
+            try await nightscout.uploadOverrides([event])
+            debug(.nightscout, "Weekend Profile Nightscout event uploaded")
+        } catch {
+            debug(.nightscout, "Weekend Profile Nightscout upload failed: \(error)")
+        }
     }
 
     func uploadTherapyProfiles() async {
@@ -1434,130 +1686,9 @@ extension BaseNightscoutManager {
      */
 
     // TODO: Consolidate all mmol parsing methods (in TagCloudView, NightscoutManager and HomeRootView) to one central func
+    /// Shared with the untethered watch's own Nightscout upload (`UntetheredNightscout`).
     func parseReasonGlucoseValuesToMmolL(_ reason: String) -> String {
-        let patterns = [
-            "(?:ISF|Target):\\s*-?\\d+\\.?\\d*(?:→-?\\d+\\.?\\d*)+",
-            // ISF or Target with any number of “→value” segments after the first number
-            "Dev:\\s*-?\\d+\\.?\\d*", // Dev pattern
-            "BGI:\\s*-?\\d+\\.?\\d*", // BGI pattern
-            "Target:\\s*-?\\d+\\.?\\d*", // Target pattern
-            "(?:minPredBG|minGuardBG|IOBpredBG|COBpredBG|UAMpredBG)\\s+-?\\d+\\.?\\d*(?:<-?\\d+\\.?\\d*)?", // minPredBG, etc.
-            "minGuardBG\\s+-?\\d+\\.?\\d*<-?\\d+\\.?\\d*", // minGuardBG x<y
-            "Eventual BG\\s+-?\\d+\\.?\\d*\\s*>=\\s*-?\\d+\\.?\\d*", // Eventual BG x >= target
-            "Eventual BG\\s+-?\\d+\\.?\\d*\\s*<\\s*-?\\d+\\.?\\d*", // Eventual BG x < target
-            "\\S+\\s+\\d+\\s*>\\s*\\d+%\\s+of\\s+BG\\s+\\d+" // maxDelta x > y% of BG z
-        ]
-        let pattern = patterns.joined(separator: "|")
-        let regex = try! NSRegularExpression(pattern: pattern)
-
-        func convertToMmolL(_ value: String) -> String {
-            if let glucoseValue = Double(value.replacingOccurrences(of: "[^\\d.-]", with: "", options: .regularExpression)) {
-                let mmolValue = Decimal(glucoseValue).asMmolL
-                return mmolValue.description
-            }
-            return value
-        }
-
-        let matches = regex.matches(in: reason, range: NSRange(reason.startIndex..., in: reason))
-        var updatedReason = reason
-
-        for match in matches.reversed() {
-            guard let range = Range(match.range, in: reason) else { continue }
-            let glucoseValueString = String(reason[range])
-
-            if glucoseValueString.contains("→") {
-                // Handle ISF: X→Y… or Target: X→Y→Z…
-                let parts = glucoseValueString.components(separatedBy: ":")
-                guard parts.count == 2 else { continue }
-                let targetOrISF = parts[0].trimmingCharacters(in: .whitespaces)
-                let values = parts[1]
-                    .components(separatedBy: "→")
-                    .map { $0.trimmingCharacters(in: .whitespaces) }
-                let convertedValues = values.map { convertToMmolL($0) }
-                let joined = convertedValues.joined(separator: "→")
-                let rebuilt = "\(targetOrISF): \(joined)"
-                updatedReason.replaceSubrange(range, with: rebuilt)
-
-            } else if glucoseValueString.contains("Eventual BG"), glucoseValueString.contains("<") {
-                // Handle Eventual BG XX < target
-                let parts = glucoseValueString.components(separatedBy: "<")
-                if parts.count == 2 {
-                    let bgPart = parts[0].replacingOccurrences(of: "Eventual BG", with: "").trimmingCharacters(in: .whitespaces)
-                    let targetValue = parts[1].trimmingCharacters(in: .whitespaces)
-                    let formattedBGPart = convertToMmolL(bgPart)
-                    let formattedTargetValue = convertToMmolL(targetValue)
-                    let formattedString = "Eventual BG \(formattedBGPart)<\(formattedTargetValue)"
-                    updatedReason.replaceSubrange(range, with: formattedString)
-                }
-
-            } else if glucoseValueString.contains("<") {
-                // Handle minGuardBG (or minPredBG, etc.) x < y
-                let parts = glucoseValueString.components(separatedBy: "<")
-                if parts.count == 2 {
-                    let firstValue = parts[0].trimmingCharacters(in: .whitespaces)
-                    let secondValue = parts[1].trimmingCharacters(in: .whitespaces)
-                    let formattedFirstValue = convertToMmolL(firstValue)
-                    let formattedSecondValue = convertToMmolL(secondValue)
-                    let formattedString = "minGuardBG \(formattedFirstValue)<\(formattedSecondValue)"
-                    updatedReason.replaceSubrange(range, with: formattedString)
-                }
-
-            } else if glucoseValueString.contains(">=") {
-                // Handle "Eventual BG X >= Y"
-                let parts = glucoseValueString.components(separatedBy: " >= ")
-                if parts.count == 2 {
-                    let firstValue = parts[0].replacingOccurrences(of: "Eventual BG", with: "")
-                        .trimmingCharacters(in: .whitespaces)
-                    let secondValue = parts[1].trimmingCharacters(in: .whitespaces)
-                    let formattedFirstValue = convertToMmolL(firstValue)
-                    let formattedSecondValue = convertToMmolL(secondValue)
-                    let formattedString = "Eventual BG \(formattedFirstValue) >= \(formattedSecondValue)"
-                    updatedReason.replaceSubrange(range, with: formattedString)
-                }
-
-            } else if glucoseValueString.contains(">"), glucoseValueString.contains("BG") {
-                // Handle "maxDelta 37 > 20% of BG 95" style
-                let localPattern = "(\\d+) > (\\d+)% of BG (\\d+)"
-                let localRegex = try! NSRegularExpression(pattern: localPattern)
-                let localMatches = localRegex.matches(
-                    in: glucoseValueString,
-                    range: NSRange(glucoseValueString.startIndex..., in: glucoseValueString)
-                )
-                if let localMatch = localMatches.first, localMatch.numberOfRanges == 4 {
-                    let range1 = Range(localMatch.range(at: 1), in: glucoseValueString)!
-                    let range2 = Range(localMatch.range(at: 2), in: glucoseValueString)!
-                    let range3 = Range(localMatch.range(at: 3), in: glucoseValueString)!
-
-                    let firstValue = convertToMmolL(String(glucoseValueString[range1]))
-                    let thirdValue = convertToMmolL(String(glucoseValueString[range3]))
-
-                    let oldSnippet =
-                        "\(glucoseValueString[range1]) > \(glucoseValueString[range2])% of BG \(glucoseValueString[range3])"
-                    let newSnippet = "\(firstValue) > \(glucoseValueString[range2])% of BG \(thirdValue)"
-
-                    let replaced = glucoseValueString.replacingOccurrences(of: oldSnippet, with: newSnippet)
-                    updatedReason.replaceSubrange(range, with: replaced)
-                }
-
-            } else {
-                // Handle everything else, e.g., "minPredBG 39", "Dev: 5", etc.
-                let parts = glucoseValueString.components(separatedBy: .whitespaces)
-                if parts.count >= 2 {
-                    var metric = parts[0]
-                    let value = parts[1]
-
-                    // Add ":" to the metric only if it doesn't already end with ":"
-                    if !metric.hasSuffix(":") {
-                        metric += ":"
-                    }
-                    let formattedValue = convertToMmolL(value)
-                    let formattedString = "\(metric) \(formattedValue)"
-                    updatedReason.replaceSubrange(range, with: formattedString)
-                }
-            }
-        }
-
-        return updatedReason
+        UntetheredNightscout.reasonInMmolL(reason)
     }
 }
 

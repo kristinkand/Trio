@@ -21,6 +21,36 @@ final class WatchNotificationHandler: NSObject, UNUserNotificationCenterDelegate
 
             var categories = existingCategories
             categories.update(with: glucoseCategory)
+            // urgent low's Got it: the taps stop, the next urgent low waits 5 minutes
+            categories.update(with: UNNotificationCategory(
+                identifier: UntetheredWatchManager.urgentLowCategory,
+                actions: [UNNotificationAction(
+                    identifier: UntetheredWatchManager.urgentLowGotItAction,
+                    title: String(localized: "Got it (5 min)", comment: "Watch urgent low alarm: stops the taps, the alarm comes back after 5 minutes"),
+                    options: []
+                )],
+                intentIdentifiers: []
+            ))
+            // the heart-rate offer's one tap (c230)
+            categories.update(with: UNNotificationCategory(
+                identifier: UntetheredWatchManager.activityOfferCategory,
+                actions: [UNNotificationAction(
+                    identifier: UntetheredWatchManager.activityOfferStartAction,
+                    title: String(localized: "Start"),
+                    options: []
+                )],
+                intentIdentifiers: []
+            ))
+            // the strong high alarm's Got it: the taps stop, the alarm pauses for an hour
+            categories.update(with: UNNotificationCategory(
+                identifier: WatchAlarms.strongHighCategory,
+                actions: [UNNotificationAction(
+                    identifier: WatchAlarms.strongHighGotItAction,
+                    title: String(localized: "Got it (1 h)", comment: "Watch strong high alarm: stops the taps, pauses the alarm for an hour"),
+                    options: []
+                )],
+                intentIdentifiers: []
+            ))
             // UNUserNotificationCenter methods should be called on main thread
             Task { @MainActor in
                 center.setNotificationCategories(categories)
@@ -28,14 +58,18 @@ final class WatchNotificationHandler: NSObject, UNUserNotificationCenterDelegate
         }
     }
 
-    /// Shows the watch's own alarms even when Trio is open on the wrist: the phone can't show them for readings it
-    /// doesn't have. Everything else keeps the system's default handling (kristinkand/Trio e5f1b34).
+    /// Shows the watch's own alerts even when Trio is open on the wrist: the reader's (raised while the iPhone is out
+    /// of reach) and untethered mode's, which are the only alarms while the watch loops. Everything else keeps the
+    /// system's default handling.
     func userNotificationCenter(
         _: UNUserNotificationCenter,
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        if notification.request.identifier.hasPrefix(WatchAlarms.notificationPrefix) {
+        let id = notification.request.identifier
+        if id.hasPrefix(UntetheredWatchManager.notificationPrefix)
+            || id.hasPrefix(WatchAlarms.notificationPrefix)
+        {
             completionHandler([.banner, .list, .sound])
         } else {
             completionHandler([])
@@ -50,6 +84,32 @@ final class WatchNotificationHandler: NSObject, UNUserNotificationCenterDelegate
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         defer { completionHandler() }
+
+        // a tap on a notice that asks for action ("Watch Took Over: Open Trio", pairing) answers it: no reminders,
+        // whether or not Trio counts as in front by the time it runs (31 October, 11:09)
+        let id = response.notification.request.identifier
+        if id.hasPrefix(UntetheredWatchManager.notificationPrefix) {
+            ActionNotice.clearReminders()
+            let title = response.notification.request.content.title
+            let how = response.actionIdentifier == UNNotificationDefaultActionIdentifier ? "opened" : "dismissed or other action"
+            Task { await WatchLogger.shared.log("⌚️ Notice tapped: \(title) (\(how))", force: true) }
+        }
+
+        if response.actionIdentifier == UntetheredWatchManager.activityOfferStartAction,
+           let name = response.notification.request.content.userInfo[UntetheredWatchManager.activityOfferNameKey] as? String
+        {
+            Task { @MainActor in UntetheredWatchManager.shared.startOfferedOverride(named: name) }
+            return
+        }
+
+        if response.actionIdentifier == WatchAlarms.strongHighGotItAction {
+            DispatchQueue.main.async { UntetheredWatchManager.pauseStrongHigh(minutes: 60) }
+            return
+        }
+        if response.actionIdentifier == UntetheredWatchManager.urgentLowGotItAction {
+            DispatchQueue.main.async { UntetheredWatchManager.pauseUrgentLow(minutes: 5) }
+            return
+        }
 
         guard let action = NotificationResponseAction(rawValue: response.actionIdentifier) else { return }
         sendSnoozeRequest(minutes: action.minutes)

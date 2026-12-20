@@ -2,6 +2,8 @@ import SwiftUI
 import UIKit
 
 enum Icon_: String, CaseIterable, Identifiable {
+    // boost's icon at build time (APP_ICON = Elmo in Config.xcconfig); `primary` below finds it by this name
+    case elmo = "Elmo"
     case trioBlack
     case liqglass
     case trioWhiteShadow

@@ -2,12 +2,14 @@ import Foundation
 import SwiftUI
 import UserNotifications
 import WatchConnectivity
+import WatchKit
 import WidgetKit
 
 /// WatchState manages the communication between the Watch app and the iPhone app using WatchConnectivity.
 /// It handles glucose data synchronization and sending treatment requests (bolus, carbs) to the phone.
 @Observable final class WatchState: NSObject, WCSessionDelegate {
-    /// Shared, not created in a view: the CGM host and the alarms reach it outside any view; one instance keeps the session delegate.
+    /// The one instance the screens and the untethered mode share, so data the watch produces itself
+    /// reaches the same screens as the phone's.
     static let shared = WatchState()
 
     // MARK: - Properties
@@ -16,6 +18,12 @@ import WidgetKit
     var session: WCSession?
     /// Indicates if the paired iPhone is currently reachable
     var isReachable = false
+    /// When the phone was last reachable: at school on 3 December the link dropped every few seconds all day.
+    var lastReachableAt: Date?
+    /// Reachable now, or within the last minute.
+    var wasReachableRecently: Bool {
+        isReachable || lastReachableAt.map { Date().timeIntervalSince($0) < 60 } ?? false
+    }
 
     var lastWatchStateUpdate: TimeInterval?
 
@@ -34,7 +42,28 @@ import WidgetKit
     var lastLoopDate: Date?
     var overridePresets: [OverridePresetWatch] = []
     var tempTargetPresets: [TempTargetPresetWatch] = []
-    var snoozeUntilDate: Date = .distantPast
+    var snoozeUntilDate: Date = .distantPast {
+        // the watch's own booked alarms follow a snooze set on either device
+        didSet {
+            guard snoozeUntilDate != oldValue else { return }
+            DispatchQueue.main.async { UntetheredWatchManager.shared.rebookAlarmsForSnooze() }
+        }
+    }
+
+    // Devices page (PeripheralsView): pump and sensor lifetime from the phone; nil where the hardware reports none
+    var pumpName: String?
+    var pumpReservoir: Decimal?
+    var pumpBatteryPercent: Int?
+    var pumpExpiresAt: Date?
+    var pumpActivatedAt: Date?
+    var pumpStatusMessage: String?
+    var cgmName: String?
+    var cgmSensorExpiresAt: Date?
+    var cgmProgressPercent: Double?
+    var cgmProgressState: String?
+    var cgmStatusMessage: String?
+    /// The phone has sent device data at least once: before that the page shows it's loading.
+    var hasReceivedPeripheralData = false
 
     /// treatments inputs
     /// used to store carbs for combined meal-bolus-treatments
@@ -62,6 +91,100 @@ import WidgetKit
     var bolusIncrement: Decimal = 0.05
     var confirmBolusFaster: Bool = false
 
+    /// The phone's Enable Reduced Bolus Option / Enable Super Bolus Option, as it last sent them.
+    var reducedBolusOption = false
+    var superBolusOption = false
+
+    /// Whether the bolus page offers a reduced or a super bolus: while the watch has the pump from the copy it took,
+    /// else from the phone's last state.
+    var offersReducedBolus: Bool {
+        if UntetheredWatchManager.shared.isActive {
+            return UntetheredWatchManager.shared.data.grant?.bolusCalculator.fattyMeals ?? false
+        }
+        return reducedBolusOption
+    }
+
+    /// Settings › Bolus Calculator › Meal-Time Reminder and its presets, as the phone last sent them; kept, so the
+    /// watch offers them while the phone is away too.
+    var mealTimeReminderEnabled: Bool = UserDefaults.standard.bool(forKey: WatchMessageKeys.mealTimeReminderEnabled) {
+        didSet { UserDefaults.standard.set(mealTimeReminderEnabled, forKey: WatchMessageKeys.mealTimeReminderEnabled) }
+    }
+
+    var mealTimeReminderPresets: [Int] = UserDefaults.standard.array(forKey: WatchMessageKeys.mealTimeReminderPresets) as? [Int]
+        ?? [] {
+        didSet { UserDefaults.standard.set(mealTimeReminderPresets, forKey: WatchMessageKeys.mealTimeReminderPresets) }
+    }
+
+    /// The phone's profile runs (Adjustments › Profile) over the last day and the running one, for the bar on the graph.
+    var profileRuns: [WatchAdjustmentRun] = []
+    /// The phone's profile (Adjustments › Profile), for its row in the override list; "" when none is set up.
+    var phoneProfileName: String = ""
+
+    /// The profile the override list offers: while the watch has the pump the one it got with the pump, otherwise
+    /// the phone's. nil: none set up, or a phone build that doesn't say.
+    var watchProfileName: String? {
+        if UntetheredWatchManager.shared.isActive, let grant = UntetheredWatchManager.shared.data.grant {
+            return grant.profileSetup?.name ?? grant.profile?.name
+        }
+        return phoneProfileName.isEmpty ? nil : phoneProfileName
+    }
+
+    /// Whether that profile runs now.
+    var watchProfileIsRunning: Bool {
+        let now = Date()
+        if UntetheredWatchManager.shared.isActive, let grant = UntetheredWatchManager.shared.data.grant {
+            return grant.profile?.isRunning(at: now) ?? false
+        }
+        return profileRuns.contains { $0.start <= now && ($0.end.map { $0 > now } ?? true) }
+    }
+    /// The phone's overrides and temp targets over the last day and the running ones, for their bars on the graph.
+    var overrideRuns: [WatchAdjustmentRun] = []
+    var tempTargetRuns: [WatchAdjustmentRun] = []
+
+    /// The phone's pending meal-time reminder, as it last sent it: when it rings.
+    var phoneMealReminderAt: Date?
+
+    /// The next meal-time reminder, the phone's or the watch's own while it has the pump, for the countdown on the
+    /// first page; nil once it has rung.
+    var pendingMealReminderAt: Date? {
+        let now = Date()
+        return [phoneMealReminderAt, UntetheredWatchManager.shared.mealReminderFireDate]
+            .compactMap { $0 }
+            .filter { $0 > now }
+            .min()
+    }
+
+    /// The countdown was tapped: both the watch's own reminder and the phone's go.
+    func cancelMealTimeReminder() {
+        UntetheredWatchManager.shared.cancelMealReminder()
+        guard let fireAt = phoneMealReminderAt, fireAt > Date() else { return }
+        phoneMealReminderAt = nil
+        guard let session, session.activationState == .activated else { return }
+        // which reminder: a cancel that arrives late doesn't take a newer one with it
+        let message: [String: Any] = [WatchMessageKeys.cancelMealTimeReminder: fireAt.timeIntervalSince1970]
+        if session.isReachable {
+            session.sendMessage(message, replyHandler: nil) { _ in session.transferUserInfo(message) }
+        } else {
+            // the phone may be off or away: it cancels when the message arrives
+            session.transferUserInfo(message)
+        }
+    }
+
+    /// This meal's reminder on the bolus page, in minutes; 0 is off. Off each time the page opens, as on the phone.
+    var mealTimeReminderMinutes = 0
+
+    var offersSuperBolus: Bool {
+        if UntetheredWatchManager.shared.isActive {
+            return UntetheredWatchManager.shared.data.grant?.bolusCalculator.sweetMeals ?? false
+        }
+        return superBolusOption
+    }
+
+    /// Settings › Apple Watch › Untethered Mode, as the phone last sent it; kept, so it holds while the phone is away.
+    /// On until the phone says otherwise.
+    var untetheredMode: Bool = UserDefaults.standard.object(forKey: WatchMessageKeys.untetheredModeWatch) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(untetheredMode, forKey: WatchMessageKeys.untetheredModeWatch) }
+    }
     /// Persisted so a relaunched watch app does not show restricted actions before the phone sends fresh state
     var watchUsageMode =
         WatchUsageMode(rawValue: UserDefaults.standard.string(forKey: WatchMessageKeys.watchUsageMode) ?? "") ?? .companion {
@@ -77,12 +200,181 @@ import WidgetKit
     var highGlucoseLimit: Double?
 
     // Forecast options
-    var showForecast: Bool = false
-    var isForecastCone: Bool = false
+    // Kept across launches: untethered with the phone away, no update brings them back after watchOS ended the app.
+    var showForecast: Bool = UserDefaults.standard.bool(forKey: WatchMessageKeys.showForecastWatch) {
+        didSet { UserDefaults.standard.set(showForecast, forKey: WatchMessageKeys.showForecastWatch) }
+    }
+
+    var isForecastCone: Bool = UserDefaults.standard.bool(forKey: WatchMessageKeys.isForecastCone) {
+        didSet { UserDefaults.standard.set(isForecastCone, forKey: WatchMessageKeys.isForecastCone) }
+    }
+
     var forecastStartDate: Date?
     var forecastConeMin: [Double] = []
     var forecastConeMax: [Double] = []
     var forecastLines: [String: [Double]] = [:] // "iob" / "cob" / "uam" / "zt" -> values
+    /// Boluses and carbs on the chart, untethered only: the watch has its own history then.
+    var treatmentMarkers: [WatchTreatmentMarker] = []
+
+    /// Glucose Alarms › Strong High Alarm on Watch and its hours (minutes after midnight), as the phone last sent them;
+    /// kept, so they hold while the phone is away.
+    var strongHighOn: Bool = UserDefaults.standard.bool(forKey: WatchMessageKeys.strongHighWatch) {
+        didSet { UserDefaults.standard.set(strongHighOn, forKey: WatchMessageKeys.strongHighWatch) }
+    }
+
+    var strongHighFromMinute: Int = UserDefaults.standard.object(forKey: WatchMessageKeys.strongHighFromMinute) as? Int ?? 7 * 60 {
+        didSet { UserDefaults.standard.set(strongHighFromMinute, forKey: WatchMessageKeys.strongHighFromMinute) }
+    }
+
+    var strongHighUntilMinute: Int = UserDefaults.standard.object(forKey: WatchMessageKeys.strongHighUntilMinute) as? Int ?? 21 * 60 {
+        didSet { UserDefaults.standard.set(strongHighUntilMinute, forKey: WatchMessageKeys.strongHighUntilMinute) }
+    }
+
+    /// Settings › Apple Watch › Allow Start Without iPhone, as the phone last sent it; kept, so it holds while the
+    /// phone is away. Off until the phone says otherwise.
+    var allowUntetheredStartWithoutPhone: Bool = UserDefaults.standard
+        .bool(forKey: WatchMessageKeys.allowUntetheredStartWithoutPhoneWatch)
+    {
+        didSet {
+            UserDefaults.standard.set(allowUntetheredStartWithoutPhone, forKey: WatchMessageKeys.allowUntetheredStartWithoutPhoneWatch)
+        }
+    }
+
+    /// Settings › Apple Watch › Start by Itself When iPhone Stops, as the phone last sent it; kept for when it's gone.
+    var fallbackLoop: Bool = UserDefaults.standard.bool(forKey: WatchMessageKeys.fallbackLoopWatch) {
+        didSet { UserDefaults.standard.set(fallbackLoop, forKey: WatchMessageKeys.fallbackLoopWatch) }
+    }
+
+    /// A workout session keeps Trio running through untethered mode (Extended Untethered Mode). Persisted, as a session
+    /// can start without the phone.
+    var untetheredWorkout: Bool = UserDefaults.standard.bool(forKey: WatchMessageKeys.untetheredWorkoutWatch) {
+        didSet {
+            UserDefaults.standard.set(untetheredWorkout, forKey: WatchMessageKeys.untetheredWorkoutWatch)
+            if untetheredWorkout != oldValue { UntetheredWatchManager.shared.updateWorkoutKeepAlive() }
+        }
+    }
+
+    /// The minimal screen's slots (Extended Untethered Mode), as arranged on the phone. Persisted with the setting.
+    var glanceLayout: WatchGlanceLayout = UserDefaults.standard.stringArray(forKey: WatchMessageKeys.watchGlanceLayout)
+        .map(WatchGlanceLayout.init(strings:)) ?? .standard {
+        didSet { UserDefaults.standard.set(glanceLayout.strings, forKey: WatchMessageKeys.watchGlanceLayout) }
+    }
+
+    /// Off: the wrist shows the full app during Extended Untethered Mode, not the minimal screen.
+    var glanceEnabled: Bool = UserDefaults.standard.object(forKey: WatchMessageKeys.watchGlanceEnabled) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(glanceEnabled, forKey: WatchMessageKeys.watchGlanceEnabled) }
+    }
+
+    /// Settings › Notifications › Critical Alerts, as the phone last sent it; kept, so the watch's alarms follow it
+    /// while the phone is away. Turning it on asks watchOS for critical alerts, which only a build carrying the
+    /// critical-alerts entitlement is granted; without it the alarms stay ordinary notifications.
+    var useCriticalAlerts: Bool = UserDefaults.standard.bool(forKey: WatchMessageKeys.useCriticalAlertsWatch) {
+        didSet {
+            UserDefaults.standard.set(useCriticalAlerts, forKey: WatchMessageKeys.useCriticalAlertsWatch)
+            if useCriticalAlerts {
+                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .criticalAlert]) { granted, _ in
+                    Task { await WatchLogger.shared.log("⌚️ Critical alerts on: watch notifications allowed=\(granted)", force: true) }
+                }
+            }
+        }
+    }
+
+    /// The phone app's version and build as it last said; kept. The watch app starts no session while it differs
+    /// from its own, which is the case for a while after an update, until watchOS has installed the new watch app.
+    var phoneAppVersion: String? = UserDefaults.standard.string(forKey: WatchMessageKeys.phoneAppVersion) {
+        didSet {
+            UserDefaults.standard.set(phoneAppVersion, forKey: WatchMessageKeys.phoneAppVersion)
+            if phoneAppVersion != oldValue { UntetheredWatchManager.shared.notePhoneVersion() }
+        }
+    }
+
+    // chart lines and markers
+    /// The phone's low and high glucose and current target, in mg/dL.
+    /// The current glucose is the watch's own reading (untethered mode), not the phone's.
+    var currentGlucoseIsWatchOwn = false
+
+    /// The newest G7 reading the sensor marked unreliable ("Brief sensor issue"), from the phone, the watch's own
+    /// reader or untethered mode: shown greyed with a warning sign while newer than the last reliable reading,
+    /// never looped on or alarmed on.
+    var unsureGlucoseMgdl: Int?
+    var unsureGlucoseDate: Date?
+
+    /// The phone's "Show Unreliable Sensor Readings"; kept, so the watch's own reader and untethered mode follow it
+    /// while the phone is away. Off unless the phone said otherwise.
+    var showsUnreliableG7 = UserDefaults.standard.bool(forKey: WatchMessageKeys.showUnreliableG7) {
+        didSet {
+            UserDefaults.standard.set(showsUnreliableG7, forKey: WatchMessageKeys.showUnreliableG7)
+            if !showsUnreliableG7 {
+                unsureGlucoseMgdl = nil
+                unsureGlucoseDate = nil
+                unsureGlucoseHistory = []
+            }
+        }
+    }
+
+    func noteUnsureGlucose(mgdl: Int, date: Date) {
+        DispatchQueue.main.async {
+            guard self.showsUnreliableG7 else { return }
+            self.addUnsureGlucose([(date: date, mgdl: mgdl)])
+            guard date > (self.unsureGlucoseDate ?? .distantPast) else { return }
+            self.unsureGlucoseMgdl = mgdl
+            self.unsureGlucoseDate = date
+        }
+    }
+
+    /// The flagged readings of the last 24 h, oldest first, from the phone, the watch's own reader or untethered
+    /// mode: the chart's hollow orange dots. Kept across relaunches.
+    var unsureGlucoseHistory: [(date: Date, mgdl: Int)] = WatchState.loadUnsureGlucoseHistory() {
+        didSet {
+            let saved = unsureGlucoseHistory.map { [$0.date.timeIntervalSince1970, Double($0.mgdl)] }
+            UserDefaults.standard.set(saved, forKey: Self.unsureGlucoseHistoryKey)
+        }
+    }
+
+    private static let unsureGlucoseHistoryKey = "unsureGlucoseHistory"
+
+    private static func loadUnsureGlucoseHistory() -> [(date: Date, mgdl: Int)] {
+        guard UserDefaults.standard.bool(forKey: WatchMessageKeys.showUnreliableG7),
+              let saved = UserDefaults.standard.array(forKey: unsureGlucoseHistoryKey) as? [[Double]]
+        else { return [] }
+        let now = Date()
+        return saved.compactMap { pair -> (date: Date, mgdl: Int)? in
+            guard pair.count == 2 else { return nil }
+            let date = Date(timeIntervalSince1970: pair[0])
+            return now.timeIntervalSince(date) < 24 * 60 * 60 ? (date: date, mgdl: Int(pair[1])) : nil
+        }
+    }
+
+    /// Adds readings not already there within a minute; drops those older than 24 h. On the main queue.
+    private func addUnsureGlucose(_ new: [(date: Date, mgdl: Int)]) {
+        let now = Date()
+        var merged = unsureGlucoseHistory.filter { now.timeIntervalSince($0.date) < 24 * 60 * 60 }
+        for reading in new where now.timeIntervalSince(reading.date) < 24 * 60 * 60 {
+            guard !merged.contains(where: { abs($0.date.timeIntervalSince(reading.date)) < 60 }) else { continue }
+            merged.append(reading)
+        }
+        merged.sort { $0.date < $1.date }
+        guard merged.count != unsureGlucoseHistory.count || merged.last?.date != unsureGlucoseHistory.last?.date
+        else { return }
+        unsureGlucoseHistory = merged
+    }
+
+    /// Kept, so the lines and the time-in-range bar stay while the phone is away and after a relaunch.
+    var chartLowMgDL: Double? = UserDefaults.standard.object(forKey: "chartLowMgDL") as? Double {
+        didSet { UserDefaults.standard.set(chartLowMgDL, forKey: "chartLowMgDL") }
+    }
+    var chartHighMgDL: Double? = UserDefaults.standard.object(forKey: "chartHighMgDL") as? Double {
+        didSet { UserDefaults.standard.set(chartHighMgDL, forKey: "chartHighMgDL") }
+    }
+    var chartTargetMgDL: Double? = UserDefaults.standard.object(forKey: "chartTargetMgDL") as? Double {
+        didSet { UserDefaults.standard.set(chartTargetMgDL, forKey: "chartTargetMgDL") }
+    }
+    /// Carbs and boluses of the last 24 hours from the phone, times only.
+    var phoneTreatmentMarkers: [WatchTreatmentMarker] = []
+    /// IOB and COB at each of the phone's loops in the last 24 hours, for the chart's scrub line.
+    var phoneIobCob: [WatchIobCobPoint] = []
+    /// The same from the watch's own loops while it runs untethered (kept in memory, a day at most).
+    var ownIobCob: [WatchIobCobPoint] = []
 
     // Acknowlegement handling
     var showCommsAnimation: Bool = false
@@ -91,6 +383,17 @@ import WidgetKit
     var acknowledgmentMessage: String = ""
     var shouldNavigateToRoot: Bool = true
     var pendingBolusOverride: PendingBolusOverride?
+    /// The carbs logged with the entry whose bolus may still ask to be confirmed: they are saved at once, before the
+    /// bolus, so the question and its Cancel say so (c344; second tester, 19 December: Cancel twice on a max IOB
+    /// question, the meal entered again each time, 3 × 40 g).
+    var pendingBolusCarbs: Int {
+        get { pendingBolusCarbsSet.map { Date().timeIntervalSince($0.at) < 120 ? $0.grams : 0 } ?? 0 }
+        set { pendingBolusCarbsSet = newValue > 0 ? (newValue, Date()) : nil }
+    }
+
+    /// c350: set with its time, as only Cancel cleared it: a later question, after this bolus went through, would
+    /// have named this meal's carbs (code review, 20 December). An entry's question comes within 2 minutes.
+    @ObservationIgnored private var pendingBolusCarbsSet: (grams: Int, at: Date)?
     @ObservationIgnored private var acknowledgmentTimeoutWorkItem: DispatchWorkItem?
 
     /// Long enough for a pump to accept a bolus, short enough that the user isn't left guessing
@@ -149,7 +452,7 @@ import WidgetKit
     )
 
     /// Debounce only in the foreground.
-    private var isAppActive = false
+    private(set) var isAppActive = false
 
     /// A flag to tell the UI we’re still updating.
     var showSyncingAnimation: Bool = false
@@ -162,16 +465,8 @@ import WidgetKit
         didSet { UserDefaults.standard.set(watchBatteryToNightscout, forKey: WatchMessageKeys.watchBatteryToNightscout) }
     }
 
-    var useCriticalAlerts: Bool = UserDefaults.standard.bool(forKey: WatchMessageKeys.useCriticalAlertsWatch) {
-        didSet {
-            UserDefaults.standard.set(useCriticalAlerts, forKey: WatchMessageKeys.useCriticalAlertsWatch)
-            if useCriticalAlerts {
-                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .criticalAlert]) { granted, _ in
-                    WatchLogger.shared.info(.data, "Critical alerts on: watch notifications allowed=\(granted)")
-                }
-            }
-        }
-    }
+    /// c309: the iPhone's battery as it last sent it, for the watch's own Nightscout status.
+    @ObservationIgnored var phoneBattery: (percent: Int, charging: Bool, at: Date)?
 
     /// The last CGM export from the phone. Persisted so the link comes back after watchOS ends the app while the phone
     /// is away; `watchReadsSensor` controls whether the watch uses it.
@@ -283,6 +578,7 @@ import WidgetKit
         proteinAmount = 0
         recommendedBolus = 0
         confirmationProgress = 0
+        mealTimeReminderMinutes = 0
         entryEditedAt = nil
     }
 
@@ -371,24 +667,46 @@ import WidgetKit
             if activationState == .activated {
                 WatchLogger.shared.info(.connectivity, "Session activated, phone reachable: \(session.isReachable)")
 
-                WatchBackgroundRefresh.schedule()
-
                 self.handleSessionActivated(session)
             }
         }
     }
 
+    /// The phone confirms parts of the plain watch log it has filed; the watch deletes them only then.
+    private static func handleLineLogAck(_ message: [String: Any]) -> Bool {
+        guard let ids = message[UntetheredLineLog.ackKey] as? [String] else { return false }
+        Task { await UntetheredLineLog.shared.acknowledge(ids) }
+        return true
+    }
+
+    /// Untethered mode's interactive messages; nothing else asks the watch for a reply.
+    func session(_: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
+        if message[UntetheredChunks.key] != nil {
+            UntetheredWatchManager.shared.receiveChunk(message, replyHandler: replyHandler)
+            return
+        }
+        guard message[UntetheredEnvelope.key] != nil else {
+            replyHandler([:])
+            return
+        }
+        UntetheredWatchManager.shared.receive(message, replyHandler: replyHandler)
+    }
+
     private func handleSessionActivated(_ session: WCSession) {
         isReachable = session.isReachable
+        if session.isReachable { lastReachableAt = Date() }
 
         WatchLogger.shared.debug(.connectivity, "Phone reachable after activation: \(session.isReachable)")
 
+        // the last state the phone left as context; a wake of untethered mode left there is long past
         let context = session.receivedApplicationContext
-        if !context.isEmpty {
+        if context[WatchMessageKeys.watchState] != nil {
             acceptWatchStatePayload(context)
         }
 
         forceConditionalWatchStateUpdate()
+        // a relaunch with the phone already in reach brings no reachability change: the history goes from here too
+        UntetheredWatchManager.shared.reachabilityChanged()
     }
 
     func refreshIfNeeded() {
@@ -400,7 +718,12 @@ import WidgetKit
 
     /// Handles incoming messages from the paired iPhone when Phone is in the foreground
     func session(_: WCSession, didReceiveMessage message: [String: Any]) {
+        if Self.handleLineLogAck(message) { return }
         if WatchLogger.shared.handlePhoneMessage(message) { return }
+        if message[UntetheredEnvelope.key] != nil {
+            UntetheredWatchManager.shared.receive(message, replyHandler: nil)
+            return
+        }
 
         // Ack at top level — no `watchState` wrapper, no staleness check.
         if let acknowledged = message[WatchMessageKeys.acknowledged] as? Bool,
@@ -433,16 +756,38 @@ import WidgetKit
     }
 
     func session(_: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        if Self.handleLineLogAck(userInfo) { return }
         if WatchLogger.shared.handlePhoneMessage(userInfo) { return }
+        if let reading = userInfo[WatchMessageKeys.untetheredPhoneReading] as? [String: Any] {
+            UntetheredWatchManager.shared.receivePhoneReading(reading)
+            return
+        }
+        if userInfo[UntetheredEnvelope.key] != nil {
+            UntetheredWatchManager.shared.receive(userInfo, replyHandler: nil)
+            return
+        }
+        // the phone's wake also comes as a complication transfer, which wakes the app in the background
+        if handleUntetheredWake(userInfo) { return }
         handleIncomingWatchStatePayload(userInfo)
-    }
-
-    func session(_: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
-        handleIncomingWatchStatePayload(applicationContext)
     }
 
     func session(_: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: (any Error)?) {
         WatchLogger.shared.transferFinished(fileTransfer, error: error)
+    }
+
+    /// The phone's wake while the watch has the pump (EJM0 fba0698): nothing but a nudge to re-check the sensor and
+    /// send what is left. Any other context is a watch state.
+    func session(_: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
+        if handleUntetheredWake(applicationContext) { return }
+        handleIncomingWatchStatePayload(applicationContext)
+    }
+
+    private func handleUntetheredWake(_ dictionary: [String: Any]) -> Bool {
+        guard dictionary[WatchMessageKeys.untetheredWake] != nil else { return false }
+        let phoneReading = (dictionary[WatchMessageKeys.phoneOwnGlucoseDate] as? TimeInterval)
+            .map { Date(timeIntervalSince1970: $0) }
+        DispatchQueue.main.async { UntetheredWatchManager.shared.phoneWake(phoneReadingAt: phoneReading) }
+        return true
     }
 
     private func handleIncomingWatchStatePayload(_ dictionary: [String: Any]) {
@@ -453,6 +798,8 @@ import WidgetKit
 
     /// Rejections leave the syncing animation alone.
     @discardableResult func acceptWatchStatePayload(_ dictionary: [String: Any]) -> Bool {
+        // an untethered watch shows its own data; the phone's would be older
+        guard !UntetheredWatchManager.shared.isActive else { return false }
         guard let payload = dictionary[WatchMessageKeys.watchState] as? [String: Any],
               let timestamp = payload[WatchMessageKeys.date] as? TimeInterval
         else {
@@ -516,9 +863,15 @@ import WidgetKit
         .sorted { $0.date < $1.date }
     }
 
-    func session(_: WCSession, didFinish _: WCSessionUserInfoTransfer, error: (any Error)?) {
+    func session(_: WCSession, didFinish transfer: WCSessionUserInfoTransfer, error: (any Error)?) {
+        // c307: a batch the watch replaced itself (c304) isn't a failure
+        if WCCancelledTransfers.take(transfer) { return }
         if let error = error {
             WatchLogger.shared.warning(.connectivity, "User info transfer to the phone failed", error: error)
+            // untethered history among it would otherwise wait for the phone's next sync request
+            DispatchQueue.main.async { UntetheredWatchManager.shared.requeueUnconfirmed() }
+            // plain watch lines among it are sent again; the phone skips what it already has
+            Task { await UntetheredLineLog.shared.transferFailed() }
         }
     }
 
@@ -536,11 +889,14 @@ import WidgetKit
     /// The main view resets the entry fields when it appears.
     func handleReachabilityChange(isReachable: Bool) {
         self.isReachable = isReachable
+        if isReachable { lastReachableAt = Date() }
         if WatchLogger.shared.shouldLog("reachability", state: "\(isReachable)") {
             WatchLogger.shared.debug(.connectivity, "Phone reachable: \(isReachable)")
         }
+        self.isReachable = isReachable
+        UntetheredWatchManager.shared.reachabilityChanged()
 
-        if isReachable {
+        if isReachable, !UntetheredWatchManager.shared.isActive {
             forceConditionalWatchStateUpdate()
         }
     }
@@ -554,6 +910,11 @@ import WidgetKit
     ///
     /// it will show a syncing animation and request a new watch state update from the iPhone app.
     private func forceConditionalWatchStateUpdate() {
+        // an untethered watch shows its own data, restored from disk on launch
+        if UntetheredWatchManager.shared.isActive {
+            UntetheredWatchManager.shared.publishToWatchState()
+            return
+        }
         guard let lastUpdateTimestamp = lastWatchStateUpdate else {
             WatchLogger.shared.debug(.data, "No watch state yet, requesting one")
 
@@ -758,6 +1119,27 @@ import WidgetKit
             phoneNewestReading = glucoseValues.last?.date
         }
 
+        if let show = message[WatchMessageKeys.showUnreliableG7] as? Bool, show != showsUnreliableG7 {
+            showsUnreliableG7 = show
+        }
+        if let at = message[WatchMessageKeys.unsureGlucoseDate] as? TimeInterval,
+           let mgdl = (message[WatchMessageKeys.unsureGlucoseMgdl] as? NSNumber)?.intValue
+        {
+            noteUnsureGlucose(mgdl: mgdl, date: Date(timeIntervalSince1970: at))
+        }
+        if let list = message[WatchMessageKeys.unsureGlucoseValues] as? [[String: Any]] {
+            let readings = list.compactMap { entry -> (date: Date, mgdl: Int)? in
+                guard let at = entry["date"] as? TimeInterval,
+                      let mgdl = (entry["mgdl"] as? NSNumber)?.intValue
+                else { return nil }
+                return (date: Date(timeIntervalSince1970: at), mgdl: mgdl)
+            }
+            DispatchQueue.main.async {
+                guard self.showsUnreliableG7 else { return }
+                self.addUnsureGlucose(readings)
+            }
+        }
+
         if let minYAxisValue = message[WatchMessageKeys.minYAxisValue] {
             if let decimalValue = (minYAxisValue as? NSNumber)?.decimalValue {
                 self.minYAxisValue = decimalValue
@@ -800,6 +1182,10 @@ import WidgetKit
             }
         }
 
+        if let secret = message[WatchMessageKeys.remoteControlSecret] as? String {
+            RemoteSecretStore.set(secret)
+        }
+
         if let maxFatValue = message[WatchMessageKeys.maxFat] {
             if let decimalValue = (maxFatValue as? NSNumber)?.decimalValue {
                 maxFat = decimalValue
@@ -817,6 +1203,39 @@ import WidgetKit
                 // limit minimum to 0.05 to avoid dealing with 0.025 increments
                 self.bolusIncrement = max(decimalValue, 0.05)
             }
+        }
+
+        if let reminder = message[WatchMessageKeys.mealTimeReminderEnabled] as? Bool, reminder != mealTimeReminderEnabled {
+            mealTimeReminderEnabled = reminder
+        }
+        if let presets = message[WatchMessageKeys.mealTimeReminderPresets] as? [Int], presets != mealTimeReminderPresets {
+            mealTimeReminderPresets = presets
+        }
+        if let fireAt = message[WatchMessageKeys.mealTimeReminderAt] as? TimeInterval {
+            let date = fireAt > 0 ? Date(timeIntervalSince1970: fireAt) : nil
+            if date != phoneMealReminderAt { phoneMealReminderAt = date }
+        }
+        if let name = message[WatchMessageKeys.profileName] as? String, name != phoneProfileName {
+            phoneProfileName = name
+        }
+        if let runs = message[WatchMessageKeys.profileRuns] as? [[String: Any]] {
+            let parsed = runs.compactMap(WatchAdjustmentRun.init)
+            if parsed != profileRuns { profileRuns = parsed }
+        }
+        if let runs = message[WatchMessageKeys.overrideRuns] as? [[String: Any]] {
+            let parsed = runs.compactMap(WatchAdjustmentRun.init)
+            if parsed != overrideRuns { overrideRuns = parsed }
+        }
+        if let runs = message[WatchMessageKeys.tempTargetRuns] as? [[String: Any]] {
+            let parsed = runs.compactMap(WatchAdjustmentRun.init)
+            if parsed != tempTargetRuns { tempTargetRuns = parsed }
+        }
+
+        if let reduced = message[WatchMessageKeys.reducedBolusOption] as? Bool {
+            reducedBolusOption = reduced
+        }
+        if let superBolus = message[WatchMessageKeys.superBolusOption] as? Bool {
+            superBolusOption = superBolus
         }
 
         if let confirmBolusFaster = message[WatchMessageKeys.confirmBolusFaster] {
@@ -861,6 +1280,15 @@ import WidgetKit
             highGlucoseLimit = high
         }
 
+        // Precise mode first, so turning both on together starts the workout session
+        if let preciseMode = message[WatchMessageKeys.watchActivityPreciseMode] as? Bool {
+            WatchActivityMonitor.shared.setPreciseMode(preciseMode)
+        }
+
+        if let watchActivityEnabled = message[WatchMessageKeys.watchActivityEnabled] as? Bool {
+            WatchActivityMonitor.shared.setEnabled(watchActivityEnabled)
+        }
+
         if let showForecast = message[WatchMessageKeys.showForecastWatch] as? Bool {
             self.showForecast = showForecast
         }
@@ -882,12 +1310,133 @@ import WidgetKit
             forecastLines = forecastPayload[WatchMessageKeys.forecastLines] as? [String: [Double]] ?? [:]
         }
 
+        // each payload carries the whole set: a field it leaves out is gone (a removed pod, a sensor without expiry)
+        if let devices = message[WatchMessageKeys.peripheralData] as? [String: Any] {
+            func date(_ key: String) -> Date? { (devices[key] as? TimeInterval).map { Date(timeIntervalSince1970: $0) } }
+            pumpName = devices[WatchMessageKeys.pumpName] as? String
+            pumpReservoir = (devices[WatchMessageKeys.pumpReservoir] as? NSNumber)?.decimalValue
+            pumpBatteryPercent = (devices[WatchMessageKeys.pumpBatteryPercent] as? NSNumber)?.intValue
+            pumpExpiresAt = date(WatchMessageKeys.pumpExpiresAt)
+            pumpActivatedAt = date(WatchMessageKeys.pumpActivatedAt)
+            pumpStatusMessage = devices[WatchMessageKeys.pumpStatusMessage] as? String
+            cgmName = devices[WatchMessageKeys.cgmName] as? String
+            cgmSensorExpiresAt = date(WatchMessageKeys.cgmSensorExpiresAt)
+            cgmProgressPercent = (devices[WatchMessageKeys.cgmProgressPercent] as? NSNumber)?.doubleValue
+            cgmProgressState = devices[WatchMessageKeys.cgmProgressState] as? String
+            cgmStatusMessage = devices[WatchMessageKeys.cgmStatusMessage] as? String
+            hasReceivedPeripheralData = true
+        }
+
+        if let mode = message[WatchMessageKeys.untetheredModeWatch] as? Bool, mode != untetheredMode {
+            untetheredMode = mode
+        }
+
+        if let version = message[WatchMessageKeys.phoneAppVersion] as? String, version != phoneAppVersion {
+            phoneAppVersion = version
+        }
+
+        if let phone = message[WatchMessageKeys.phoneBattery] as? [String: Any],
+           let percent = (phone["percent"] as? NSNumber)?.intValue,
+           let date = phone["date"] as? TimeInterval
+        {
+            phoneBattery = (percent, phone["charging"] as? Bool ?? false, Date(timeIntervalSince1970: date))
+        }
         if let battery = message[WatchMessageKeys.watchBatteryToNightscout] as? Bool, battery != watchBatteryToNightscout {
             watchBatteryToNightscout = battery
             if battery { WatchBatteryReport.sendIfChanged() }
         }
         if let critical = message[WatchMessageKeys.useCriticalAlertsWatch] as? Bool, critical != useCriticalAlerts {
             useCriticalAlerts = critical
+        }
+
+        if let fallback = message[WatchMessageKeys.fallbackLoopWatch] as? Bool, fallback != fallbackLoop {
+            fallbackLoop = fallback
+        }
+
+        // the phone's Upload to Nightscout From the Watch: the address and secret hash, or empty to forget them
+        if let nightscout = message[WatchMessageKeys.nightscoutWatch] as? [String: Any] {
+            let credentials = UntetheredNightscoutCredentials(dictionary: nightscout)
+            Task { await UntetheredNightscoutUploader.shared.setCredentials(credentials) }
+        }
+
+        if let workout = message[WatchMessageKeys.untetheredWorkoutWatch] as? Bool, workout != untetheredWorkout {
+            untetheredWorkout = workout
+        }
+
+        if let enabled = message[WatchMessageKeys.watchGlanceEnabled] as? Bool, enabled != glanceEnabled {
+            glanceEnabled = enabled
+        }
+
+        if let strings = message[WatchMessageKeys.watchGlanceLayout] as? [String] {
+            let layout = WatchGlanceLayout(strings: strings)
+            if layout != glanceLayout { glanceLayout = layout }
+        }
+
+        if let allow = message[WatchMessageKeys.allowUntetheredStartWithoutPhoneWatch] as? Bool {
+            if allow != allowUntetheredStartWithoutPhone { allowUntetheredStartWithoutPhone = allow }
+            // also a copy an earlier build left, when it was sent regardless
+            if !allow || !untetheredMode { DispatchQueue.main.async { UntetheredWatchManager.shared.dropStandingGrant() } }
+        }
+
+        if let low = message["complicationRangeLowMgDL"] as? Double, low != chartLowMgDL { chartLowMgDL = low }
+        if let high = message["complicationRangeHighMgDL"] as? Double, high != chartHighMgDL { chartHighMgDL = high }
+        if let target = message["complicationTargetMgDL"] as? Double, target != chartTargetMgDL { chartTargetMgDL = target }
+        if let carbs = message[WatchMessageKeys.chartCarbs] as? [TimeInterval],
+           let boluses = message[WatchMessageKeys.chartBoluses] as? [[String: Any]]
+        {
+            phoneTreatmentMarkers = boluses.compactMap { entry -> WatchTreatmentMarker? in
+                guard let time = entry["date"] as? TimeInterval else { return nil }
+                let smb = entry["smb"] as? Bool ?? false
+                return WatchTreatmentMarker(
+                    id: "bolus-\(time)",
+                    date: Date(timeIntervalSince1970: time),
+                    kind: smb ? .smb : .bolus,
+                    amount: entry["amount"] as? Double
+                )
+            }
+            // grams from a phone build that sends them; without, the markers keep one size
+            let grams = (message[WatchMessageKeys.chartCarbAmounts] as? [Double]).flatMap { $0.count == carbs.count ? $0 : nil }
+            phoneTreatmentMarkers += carbs.indices.map { index in
+                WatchTreatmentMarker(
+                    id: "carbs-\(carbs[index])",
+                    date: Date(timeIntervalSince1970: carbs[index]),
+                    kind: .carbs,
+                    amount: grams?[index]
+                )
+            }
+        }
+
+        if let points = message[WatchMessageKeys.chartIobCob] as? [[String: Double]] {
+            phoneIobCob = points.compactMap { point in
+                guard let time = point["date"] else { return nil }
+                return WatchIobCobPoint(date: Date(timeIntervalSince1970: time), iob: point["iob"] ?? 0, cob: point["cob"] ?? 0)
+            }
+        }
+
+        // the watch's battery back to the phone, which uploads it for LoopFollow
+        reportBatteryIfChanged()
+
+        if let on = message[WatchMessageKeys.strongHighWatch] as? Bool, on != strongHighOn { strongHighOn = on }
+        if let from = message[WatchMessageKeys.strongHighFromMinute] as? Int, from != strongHighFromMinute {
+            strongHighFromMinute = from
+        }
+        if let until = message[WatchMessageKeys.strongHighUntilMinute] as? Int, until != strongHighUntilMinute {
+            strongHighUntilMinute = until
+        }
+
+        // the phone's newest reading and dose, units and alarm thresholds
+        WatchPhoneSigns.shared.update(from: message)
+        // a session the fallback started goes back once the phone sends fresh readings again
+        UntetheredWatchManager.shared.notePhoneState()
+        // after the reader took the units and alert thresholds from the same message
+        if message[WatchMessageKeys.glucoseValues] != nil {
+            UntetheredComplicationStore.update(
+                from: self,
+                lowMgDL: message["complicationRangeLowMgDL"] as? Double,
+                highMgDL: message["complicationRangeHighMgDL"] as? Double,
+                colorScheme: message["complicationColorScheme"] as? String,
+                targetMgDL: message["complicationTargetMgDL"] as? Double
+            )
         }
 
         if let low = message[WatchMessageKeys.glucoseRangeLow] as? Double,
@@ -907,19 +1456,26 @@ import WidgetKit
             if range != glucoseRange { glucoseRange = range }
         }
 
+        // the phone's newest reading: the strong high alarm goes by it too, and the watch's booked No Sensor Readings
+        // moves on (`WatchAlarms`)
+        if let newest = Self.glucoseValues(from: message)?.last {
+            let mgdl = glucoseRange.isMmol ? newest.glucose / 0.0555 : newest.glucose
+            let direction = (message[WatchMessageKeys.trend] as? String).flatMap { BloodGlucose.Direction(rawValue: $0) }
+            UntetheredWatchManager.onMain {
+                WatchAlarms.shared.checkStrongHigh(mgdl: mgdl, at: newest.date, direction: direction)
+                WatchAlarms.shared.bookNoReadings(after: newest.date)
+            }
+        }
+
         // the export can be absent while the phone starts; only Read on Apple Watch turns the link off
-        var sensorDidChange = false
         if let watchReadsSensor = message[WatchMessageKeys.watchReadsSensor] as? Bool, watchReadsSensor != self.watchReadsSensor {
             self.watchReadsSensor = watchReadsSensor
-            sensorDidChange = true
         }
         if let configuration = message[WatchMessageKeys.watchSensorConfiguration] as? Data, configuration != sensorConfiguration {
             sensorConfiguration = configuration
-            sensorDidChange = true
         }
-        if sensorDidChange {
-            Task { @MainActor in WatchCGMHost.shared.update(from: self) }
-        }
+        // every phone state: a new sensor builds the reader's manager again, the same one is a wake
+        Task { @MainActor in WatchCGMHost.shared.update(from: self) }
         if let nightscout = message[WatchMessageKeys.watchNightscout] as? [String: String] {
             Task { await WatchNightscoutUploader.shared.setCredentials(WatchNightscoutCredentials(dictionary: nightscout)) }
         }
@@ -938,6 +1494,18 @@ import WidgetKit
         applyOwnOverlay()
         uploadOwnReadings(readings)
         WatchBatteryReport.sendIfChanged()
+    }
+
+    /// The watch's own readings after `date`, oldest first: a session the fallback starts begins with them.
+    func ownReadings(since date: Date) -> [BloodGlucose] {
+        ownReadings.filter { $0.dateString > date }
+    }
+
+    /// The watch has read the sensor itself within the last 15 minutes: the reader, or watch mode with the borrowed
+    /// link (27 November: right after a hand-back, the reader's own last reading was the one before the session).
+    var hasOwnReading: Bool {
+        [ownReadings.last?.dateString, UntetheredWatchManager.shared.ownReadingAt].compactMap { $0 }.max()
+            .map { Date().timeIntervalSince($0) < 15 * 60 } ?? false
     }
 
     /// Picks the reading shown again, as time passes: called when the watch app comes to the front.
@@ -973,7 +1541,9 @@ import WidgetKit
               now.timeIntervalSince(latest.dateString) < Self.ownReadingFreshFor ||
               latest.dateString > phoneNewest.addingTimeInterval(60)
         else {
-            showPhoneReadings()
+            // only a switch back: untethered mode writes the watch's own readings here too, and a phone message
+            // without readings must leave those
+            if newestReadingIsOwn { showPhoneReadings() }
             return
         }
         newestReadingIsOwn = true
@@ -1174,4 +1744,81 @@ extension WatchState {
             .filter { $0.offset % step == 0 || $0.offset == recent.count - 1 }
             .map { ComplicationPoint(timestamp: $0.element.date.timeIntervalSince1970, glucose: $0.element.glucose) }
     }
+}
+
+// MARK: - Watch battery for the phone
+
+extension WatchState {
+    /// The last battery level sent to the phone, with what the watch said about a start without the iPhone.
+    private static var lastBatteryReport: (percent: Int, charging: Bool, readiness: NSDictionary, at: Date)?
+
+    /// Sends the watch's battery to the phone when it changed or every 30 minutes; the phone puts it in the
+    /// device status it uploads, and LoopFollow shows it next to the phone's (asked for by the first tester).
+    /// As userInfo: queued, so it also gets there when the phone is away for a while; only the newest is kept.
+    func reportBatteryIfChanged(now: Date = Date()) {
+        let device = WKInterfaceDevice.current()
+        if !device.isBatteryMonitoringEnabled { device.isBatteryMonitoringEnabled = true }
+        let level = device.batteryLevel
+        guard level >= 0 else { return }
+        let percent = Int((level * 100).rounded())
+        let charging = device.batteryState == .charging || device.batteryState == .full
+        let readiness = UntetheredWatchManager.shared.readinessReport
+        // the copy's time changes with every copy: not a change worth sending for
+        var compared = readiness
+        compared.removeValue(forKey: UntetheredWatchManager.readinessGrantKey)
+        let comparable = NSDictionary(dictionary: compared)
+        if let last = Self.lastBatteryReport, last.percent == percent, last.charging == charging,
+           last.readiness.isEqual(comparable), now.timeIntervalSince(last.at) < 30 * 60
+        {
+            return
+        }
+        let session = WCSession.default
+        guard WCSession.isSupported(), session.activationState == .activated else { return }
+        Self.lastBatteryReport = (percent, charging, comparable, now)
+        let date = now.timeIntervalSince1970
+        // off the main thread: the transfer list's read hung it for 20 minutes (`WCTransfers`)
+        WCTransfers.run {
+            let session = WCSession.default
+            for transfer in session.outstandingUserInfoTransfers where transfer.userInfo[WatchMessageKeys.watchBattery] != nil {
+                // c308: a replaced report isn't a failed transfer (c307's `WCCancelledTransfers`): it requeued all
+                // the watch-mode history and resent the log lines
+                WCCancelledTransfers.mark(transfer)
+                transfer.cancel()
+            }
+            session.transferUserInfo([
+                WatchMessageKeys.watchBattery: [
+                    "percent": percent,
+                    "charging": charging,
+                    "date": date
+                ],
+                WatchMessageKeys.watchReadiness: readiness
+            ])
+        }
+    }
+}
+
+/// One run of the phone's profile, an override or a temp target, for its bar on the graph. `end` nil: it runs until
+/// stopped.
+struct WatchAdjustmentRun: Equatable, Identifiable {
+    let name: String
+    let start: Date
+    let end: Date?
+    var id: Date { start }
+
+    init(name: String, start: Date, end: Date?) {
+        self.name = name
+        self.start = start
+        self.end = end
+    }
+
+    init?(_ dictionary: [String: Any]) {
+        guard let name = dictionary["name"] as? String, let start = dictionary["start"] as? TimeInterval else { return nil }
+        self.init(
+            name: name,
+            start: Date(timeIntervalSince1970: start),
+            end: (dictionary["end"] as? TimeInterval).map(Date.init(timeIntervalSince1970:))
+        )
+    }
+
+    func contains(_ date: Date) -> Bool { start <= date && end.map { date < $0 } ?? true }
 }

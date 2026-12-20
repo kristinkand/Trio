@@ -21,6 +21,9 @@ protocol APSManager {
     var pumpName: CurrentValueSubject<String, Never> { get }
     var isLooping: CurrentValueSubject<Bool, Never> { get }
     var lastLoopDate: Date { get }
+    /// The untethered hand-back carries the watch's last loop over: the loop's age and the minimum interval to the
+    /// next loop both count from it, so the phone doesn't loop again straight away.
+    func adoptLoop(at date: Date)
     var lastLoopDateSubject: PassthroughSubject<Date, Never> { get }
     var bolusProgress: CurrentValueSubject<Decimal?, Never> { get }
     var pumpExpiresAtDate: CurrentValueSubject<Date?, Never> { get }
@@ -40,6 +43,8 @@ protocol APSManager {
     func roundBolus(amount: Decimal) -> Decimal
     var lastError: CurrentValueSubject<Error?, Never> { get }
     func cancelBolus(_ callback: ((Bool, String) -> Void)?) async
+    /// Runs the Boost re-derivation now, from the settings screen, and returns one line per result.
+    func runBoostAutoConfigNow(overrideHypoProtections: Bool) async -> [String]
     var iobFileDidUpdate: PassthroughSubject<Void, Never> { get }
 }
 
@@ -141,6 +146,13 @@ private actor LoopGuard {
         waiters.forEach { $0.resume() }
     }
 
+    /// Claims the guard as a loop would, for a dose outside the loop that must not overlap one; `finish()` frees it.
+    func tryClaim() -> Bool {
+        guard !isRunning else { return false }
+        isRunning = true
+        return true
+    }
+
     /// Returns once no loop is running.
     func waitForLoop() async {
         guard isRunning else { return }
@@ -175,7 +187,15 @@ final class BaseAPSManager: APSManager, Injectable {
     @Injected() private var tddStorage: TDDStorage!
     @Injected() private var broadcaster: Broadcaster!
     @Injected() private var trioAlertManager: TrioAlertManager!
+    @Injected() private var boostActivityMonitor: BoostActivityMonitor!
     @Persisted(key: "lastLoopStartDate") private var lastLoopStartDate: Date = .distantPast
+
+    func adoptLoop(at date: Date) {
+        guard date > lastLoopDate else { return }
+        lastLoopStartDate = date
+        lastLoopDate = date
+    }
+
     private var lastDosingMode: DosingMode?
     @Persisted(key: "lastLoopDate") var lastLoopDate: Date = .distantPast {
         didSet {
@@ -354,6 +374,14 @@ final class BaseAPSManager: APSManager, Injectable {
                 return
             }
 
+            guard UntetheredGate.phoneMayDose else {
+                debug(.loop, "The watch is in charge of the pump (untethered) — skipping loop attempt")
+                return
+            }
+            guard !UntetheredGate.watchRecordsPending else {
+                debug(.loop, "Waiting for the watch's records after the take-back (untethered) — skipping loop attempt")
+                return
+            }
             // Before the loop starts, so the loop doses with the new profile.
             await self.therapyProfileManager?.runDueScheduledSwitch()
 
@@ -423,12 +451,12 @@ final class BaseAPSManager: APSManager, Injectable {
 
     /// Returns whether the determination was enacted.
     private func executeLoop(loopStatRecord: inout LoopStats) async throws -> Bool {
-        try await determineBasal()
+        let determination = try await determineBasal()
 
         // Closed loop: also enact the determination.
         var enacted = false
         if settings.dosingMode.automation != .off {
-            enacted = try await enactDetermination()
+            enacted = try await enactDetermination(id: determination?.id)
         }
 
         let endDate = Date()
@@ -491,6 +519,16 @@ final class BaseAPSManager: APSManager, Injectable {
         guard let pump = pumpManager else {
             return APSError.invalidPumpState(message: String(localized: "Pump not set"))
         }
+        guard UntetheredGate.phoneMayDose else {
+            return APSError.invalidPumpState(message: String(localized: "The watch is in charge of the pump"))
+        }
+        guard !UntetheredGate.watchRecordsPending else {
+            return APSError.invalidPumpState(
+                message: String(
+                    localized: "The watch's records aren't in yet, so insulin on board is incomplete. Try again in a minute."
+                )
+            )
+        }
         let status = pump.status.pumpStatus
 
         guard !status.bolusing else {
@@ -505,9 +543,8 @@ final class BaseAPSManager: APSManager, Injectable {
     }
 
     private func autosense() async throws -> Bool {
-        guard let autosense = await storage.retrieveAsync(OpenAPS.Settings.autosense, as: Autosens.self),
-              (autosense.timestamp ?? .distantPast).addingTimeInterval(30.minutes.timeInterval) > Date()
-        else {
+        let autosense = await storage.retrieveAsync(OpenAPS.Settings.autosense, as: Autosens.self)
+        guard OrefPipeline.autosensIsCurrent(autosense, now: Date()) else {
             let result = try await openAPS.autosense(
                 shouldSmoothGlucose: settingsManager.settings.smoothGlucose
             )
@@ -531,10 +568,39 @@ final class BaseAPSManager: APSManager, Injectable {
         )
 
         // Store TDD in Core Data
-        await tddStorage.storeTDD(tddResult)
+        await tddStorage.storeTDD(tddResult, at: Date())
     }
 
-    private func determineBasal() async throws {
+    @discardableResult private func determineBasal() async throws -> Determination? {
+        // Keep BG impact on ISF consistent with TDD-based ISF before anything reads it (AAPS
+        // 3d9d471dbb, f393d02e55). The engine already enforces it at read time; this writes it back
+        // so the settings screen shows what the engine uses.
+        reconcileBoostSensitivitySettings()
+        // Before the determination, so Boost's first cycle is sized by its starting SMB minutes.
+        seedBoostSmbBasalMinutes()
+
+        // One-shot: on first switch to Boost V5 active, seed the V5 knobs from the user's own prior
+        // (oref) dosing history. Guarded + self-contained; never throws into the dose path.
+        await maybeAutoConfigureBoostV5()
+
+        // Periodic re-derivation, every 7 days over a 28-day window (AAPS 2026-08-03). Detached
+        // deliberately: the derivation reads a month of glucose and pump history, and nothing that
+        // large belongs on the dose path. AAPS moved it off for the same reason. A failure is
+        // swallowed, so it can never affect this cycle.
+        // Not while onboarding still owns a knob (AAPS maybeRedrive ONBOARDING_INCOMPLETE): a switch
+        // re-derivation wrote would otherwise read to onboarding as set by the person, and freeze.
+        let onboardingDone = BoostAutoConfigKnob.allCases
+            .allSatisfy { settingsManager.preferences.boostV5AutoConfigResolved.contains($0.rawValue) }
+        if settingsManager.preferences.boostMode == .active, onboardingDone, BoostRedriveStore.isDue(now: Date()) {
+            Task.detached(priority: .utility) { [weak self] in
+                guard BoostRedriveStore.tryBeginRun() else { return }
+                defer { BoostRedriveStore.endRun() }
+                // Checked again under the run lock: a run by hand may have finished meanwhile.
+                guard BoostRedriveStore.isDue(now: Date()) else { return }
+                await self?.redriveBoostAutoConfig()
+            }
+        }
+
         try await calculateAndStoreTDD()
 
         var invalidGlucoseError: String?
@@ -587,6 +653,47 @@ final class BaseAPSManager: APSManager, Injectable {
             let currentTemp = try await fetchCurrentTempBasal(date: now)
             _ = try await autosense()
 
+            // Boost: advance the activity/sleep state machine on the loop cadence (AAPS runs its
+            // sleep detector every invoke). Without this the detector only updates on HealthKit
+            // observer callbacks, which go quiet overnight exactly when drought-based sleep should
+            // engage — leaving the snapshot stale and silently disengaging night-mode suppression.
+            // Awaited so this cycle's determination reads the freshly-written snapshot, for at most
+            // 20 s: a HealthKit query that never called back once held the loop for 19 min. The
+            // snapshot's 30-min staleness guard is the backstop. Only when Boost is enabled — when
+            // off, nothing reads the snapshot, so the HealthKit work would be pure waste.
+            let boostPrefs = storage.retrieve(OpenAPS.Settings.preferences, as: Preferences.self)
+            let boostEnabled = (boostPrefs?.boostMode ?? .off) != .off
+            if boostEnabled {
+                await boostActivityMonitor.refresh()
+            }
+
+            // Composed brake-floor hypo-gate (2026-07-08, AAPS 9110ef2520 + 8b492a08e7). The floor is
+            // insulin-ADDING, so it may engage only while the user's trailing-14d TBR<63 < 2.0% AND
+            // TBR<70 < 3.5% (fail-closed). A 14d metric barely moves within an hour, so recompute at
+            // most hourly and only while a reader of it is live; otherwise the 14d BG scan is skipped.
+            // BoostV5Adapter ANDs the cached result into composedFloorActive, the velocity-budget floor
+            // and, since Boost 6.3.0 (AAPS 2221fcb96c), aggressive early confirm. `isNeeded` lists every
+            // reader: the floors in active mode, aggressive early confirm in shadow too, as in AAPS.
+            if BoostComposedFloorGate.isNeeded(boostPrefs),
+               BoostComposedFloorGate.shouldRecompute(now: now)
+            {
+                let since = now.addingTimeInterval(-14 * 86400)
+                // dev's `fetchGlucose` is synchronous and context-bound: fetch and read the managed
+                // objects inside the context's own `perform`, returning plain Ints.
+                let floorContext = CoreDataStack.shared.newTaskContext()
+                floorContext.name = "boostComposedFloorGate"
+                let values = try await floorContext.perform {
+                    let bgs = try self.fetchGlucose(
+                        on: floorContext,
+                        predicate: NSPredicate(format: "date >= %@", since as NSDate),
+                        // No count limit: on a one-minute CGM a cap kept only the newest few days.
+                        batchSize: 1000
+                    )
+                    return bgs.compactMap { Int($0.glucose) }.filter { (20 ... 600).contains($0) }
+                }
+                BoostComposedFloorGate.update(now: now, glucoseValuesMgdl: values)
+            }
+
             let determination = try await openAPS.determineBasal(
                 for: settingsManager.settings.dosingMode,
                 currentTemp: currentTemp,
@@ -615,6 +722,7 @@ final class BaseAPSManager: APSManager, Injectable {
                     }
                 }
             }
+            return determination
         } catch {
             iobFileDidUpdate.send(())
 
@@ -631,6 +739,8 @@ final class BaseAPSManager: APSManager, Injectable {
     }
 
     func determineBasalSync() async throws {
+        // the watch's determinations arrive with its history
+        guard UntetheredGate.phoneMayDose else { return }
         await loopGuard.waitForLoop()
         guard await loopGuard.tryStartStandaloneDetermination() else {
             debug(.loop, "Standalone determination skipped: one is already running")
@@ -684,6 +794,7 @@ final class BaseAPSManager: APSManager, Injectable {
     }
 
     func enactBolus(amount: Double, isSMB: Bool, completion: ((BolusEnactmentResult) -> Void)?) async {
+        let requestedAt = Date()
         // Answer every caller: a silent return here left the watch waiting on "Processing…" forever
         guard amount > 0 else {
             warning(.bolus, "Bolus of \(amount) U not enacted, amount must be above 0")
@@ -728,6 +839,7 @@ final class BaseAPSManager: APSManager, Injectable {
 
         do {
             try await pump.enactBolus(units: roundedAmount, automatic: isSMB)
+            PhoneLastDose.note()
             info(.bolus, "Bolus enacted: \(roundedAmount) U, \(isSMB ? "automatic" : "manual")")
             bolusProgress.send(0)
             completion?(.enacted(
@@ -743,11 +855,83 @@ final class BaseAPSManager: APSManager, Injectable {
         } catch let bolusError {
             error(.bolus, "Bolus of \(roundedAmount) U failed", error: bolusError)
             lastError.send(APSError.pumpError(bolusError))
+            // Refused before anything reached the pod: the watch had just looked at it, which counts as another
+            // controller's session. The phone now asks the watch, and once it answers "not holding" the loop runs
+            // again by itself (10 November, third tester: each refused loop dosed again within 5–8 s). Nothing was
+            // given, so a bolus asked for by hand says that plainly instead of "check pump history"; an SMB says
+            // nothing, as the loop that follows decides afresh.
+            var retryError: Error?
+            if String(describing: bolusError).contains("Another controller has used this pod") {
+                if !isSMB {
+                    switch await retryRefusedBolus(
+                        units: roundedAmount,
+                        requestedAt: requestedAt,
+                        refusedAt: Date(),
+                        pump: pump
+                    ) {
+                    case .given:
+                        PhoneLastDose.note()
+                        info(.bolus, "Bolus enacted on the second try: \(roundedAmount) U, manual")
+                        bolusProgress.send(0)
+                        completion?(.enacted(
+                            message: String(localized: "Bolus enacted successfully.", comment: "Success message for enacting a bolus")
+                        ))
+                        do {
+                            try await determineBasalSync()
+                        } catch {
+                            warning(.loop, "Determination after manual bolus failed", error: error)
+                        }
+                        return
+                    case let .failed(error):
+                        // the second try reached the pod and failed there: what it gave isn't known
+                        retryError = error
+                    case .notTried,
+                         .refusedAgain:
+                        break
+                    }
+                }
+            }
+            if retryError == nil, String(describing: bolusError).contains("Another controller has used this pod") {
+                // the refusal may also come from a session of the watch's the phone hadn't heard of: then the watch
+                // has the pump (Ponytail's review, 15 November)
+                let watchHasPump = await MainActor.run { () -> Bool in
+                    let session = UntetheredGate.state.session
+                    return !session.isIdle && !session.isCheckingForeignSession
+                }
+                let message = watchHasPump
+                    ? String(
+                        localized: "Nothing was given: the watch has the pump. Bolus on the watch.",
+                        comment: "A bolus refused before it reached the pod, because the watch holds the pump"
+                    )
+                    : String(
+                        localized: "Nothing was given: the watch was checking the pod. Please try again in a moment.",
+                        comment: "A bolus refused before it reached the pod, because the watch had just looked at the pod"
+                    )
+                if isSMB {
+                    debug(.bolus, "SMB of \(roundedAmount) U refused after the watch's look at the pod; the next loop decides")
+                } else {
+                    issueAlertForCategory(.bolusFailed, title: String(localized: "Bolus not given"), body: message)
+                    let broadcaster = self.broadcaster
+                    Task { @MainActor in
+                        broadcaster?.notify(BolusFailureObserver.self, on: .main) {
+                            $0.bolusDidFail()
+                        }
+                    }
+                }
+                // refused before it reached the pod: nothing was given
+                completion?(.failed(message: message, error: bolusError))
+                return
+            }
+            // with the iPhone's Bluetooth off the pump reads as "not connected": say why (28 October, flight mode)
+            let bluetoothOff = await MainActor.run { self.bluetoothManager?.bluetoothState == .poweredOff }
+            let reason = bluetoothOff
+                ? String(localized: "The iPhone's Bluetooth is off, so it couldn't reach the pump.")
+                : (retryError ?? bolusError).localizedDescription
             issueAlertForCategory(
                 .bolusFailed,
                 title: String(localized: "Bolus failed"),
                 body: String(localized: "Check pump history before repeating.")
-                    + "\n\n\(bolusError.localizedDescription)"
+                    + "\n\n\(reason)"
             )
             if !isSMB {
                 let broadcaster = self.broadcaster
@@ -758,9 +942,82 @@ final class BaseAPSManager: APSManager, Injectable {
                 }
             }
             completion?(.failure(
-                message: String(localized: "Error! Bolus failed with error: \(bolusError.localizedDescription)"),
-                error: bolusError
+                message: String(localized: "Error! Bolus failed with error: \(reason)"),
+                error: retryError ?? bolusError
             ))
+        }
+    }
+
+    enum RefusedBolusRetry {
+        case given
+        case notTried
+        case refusedAgain
+        case failed(Error)
+    }
+
+    /// How long after the request the second try may start: a bolus asked for on the watch is then answered before the
+    /// watch's 15 s acknowledgement wait ends, the bolus command taking a few seconds more. From the request, not the
+    /// refusal: a slow first connect can take most of it (Claude Fable's review, 14 November).
+    static let refusedBolusRetryWindow: TimeInterval = 11
+
+    /// A bolus asked for by hand, refused before anything reached the pod because the watch had just looked at it.
+    /// The phone asks the watch at once and, when the watch doesn't hold the pump, has it back within a second or two
+    /// (third tester, 12 November: a 1.4 U bolus refused, the pump back on the phone 2 s later). The bolus is then given once
+    /// more by itself instead of asking for it again; only after a return that ended a look and whose audit found no
+    /// insulin from elsewhere, if no other dose went out since the refusal and none is running, and only within
+    /// `refusedBolusRetryWindow`. The pump's return starts a loop: the second try waits for it and holds the loop off
+    /// while it runs, so the loop's SMB and the bolus never pass each other unseen.
+    private func retryRefusedBolus(
+        units: Double,
+        requestedAt: Date,
+        refusedAt: Date,
+        pump: PumpManager
+    ) async -> RefusedBolusRetry {
+        let deadline = requestedAt.addingTimeInterval(Self.refusedBolusRetryWindow)
+        while Date() < deadline {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard (PhonePumpReturn.date ?? .distantPast) > refusedAt else { continue }
+            guard (PhonePumpReturn.cleanLookDate ?? .distantPast) > refusedAt else {
+                debug(.bolus, "Refused bolus of \(units) U not tried again: the pump came back from more than a look")
+                return .notTried
+            }
+            // the loop the return started goes first, then none starts until this try is done
+            await loopGuard.waitForLoop()
+            guard await loopGuard.tryClaim() else { continue }
+            let outcome = await tryRefusedBolusOnce(units: units, refusedAt: refusedAt, deadline: deadline, pump: pump)
+            await loopGuard.finish()
+            // a loop the claim held off runs now, with this bolus (if given) in its records; as at the return, only for a
+            // reading no loop has had yet
+            if (glucoseStorage.lastGlucoseDate() ?? .distantPast) > lastLoopDate { heartbeat(date: Date()) }
+            return outcome
+        }
+        debug(.bolus, "Refused bolus of \(units) U not tried again: the pump didn't come back in time")
+        return .notTried
+    }
+
+    private func tryRefusedBolusOnce(
+        units: Double,
+        refusedAt: Date,
+        deadline: Date,
+        pump: PumpManager
+    ) async -> RefusedBolusRetry {
+        guard Date() < deadline, UntetheredGate.phoneMayDose,
+              (PhoneLastDose.date ?? .distantPast) < refusedAt,
+              !pump.status.pumpStatus.bolusing
+        else {
+            debug(.bolus, "Refused bolus of \(units) U not tried again: a dose went out meanwhile, it is too late, or the phone may not dose")
+            return .notTried
+        }
+        debug(.bolus, "Bolus of \(units) U was refused after the watch's look at the pod; the pump is back, trying once more")
+        do {
+            try await pump.enactBolus(units: units, automatic: false)
+            return .given
+        } catch {
+            if String(describing: error).contains("Another controller has used this pod") {
+                warning(.bolus, "Second try of the bolus of \(units) U refused as well; nothing was given")
+                return .refusedAgain
+            }
+            return .failed(error)
         }
     }
 
@@ -839,10 +1096,11 @@ final class BaseAPSManager: APSManager, Injectable {
     }
 
     /// Returns false when the determination is skipped because the pump is suspended.
-    private func enactDetermination() async throws -> Bool {
-        guard let determinationID = try await determinationStorage
-            .fetchLastDeterminationObjectID(predicate: NSPredicate.predicateFor30MinAgoForDetermination).first
-        else {
+    private func enactDetermination(id: UUID?) async throws -> Bool {
+        // only the determination this cycle saved; never fall back to an older one
+        let context = CoreDataStack.shared.newTaskContext()
+        context.name = "enactDetermination"
+        guard let id, let values = try await Self.dosingValues(ofDeterminationWithID: id, on: context) else {
             throw APSError.apsError(message: "Determination not found")
         }
 
@@ -860,38 +1118,42 @@ final class BaseAPSManager: APSManager, Injectable {
             throw APSError.manualBasalTemp(message: "Loop not possible during the manual basal temp")
         }
 
-        let (rateDecimal, durationInSeconds, smbToDeliver) = try await setValues(determinationID: determinationID)
+        let (rateDecimal, durationInSeconds, smbToDeliver) = values
 
         if let rate = rateDecimal, let duration = durationInSeconds {
             try await performBasal(pump: pump, rate: rate, duration: duration)
+            PhoneLastDose.note()
             info(.loop, "Temp basal enacted: \(rate) U/h for \(Int(duration / 60)) min")
         }
 
         // only perform a bolus if smbToDeliver is > 0
-        if let smb = smbToDeliver, smb.compare(NSDecimalNumber(value: 0)) == .orderedDescending {
+        if let smb = smbToDeliver, smb.compare(NSDecimalNumber(value: 0)) == .orderedDescending,
+           UntetheredGate.watchRecordsMissing
+        {
+            info(.loop, "SMB \(smb) U not given: the watch's records aren't in yet (untethered)")
+        } else if let smb = smbToDeliver, smb.compare(NSDecimalNumber(value: 0)) == .orderedDescending {
             try await performBolus(pump: pump, smbToDeliver: smb)
+            PhoneLastDose.note()
             info(.loop, "SMB enacted: \(smb) U")
         }
         return true
     }
 
-    private func setValues(determinationID: NSManagedObjectID) async throws
-        -> (NSDecimalNumber?, TimeInterval?, NSDecimalNumber?)
+    /// Temp basal and SMB of the determination with this id; nil if it wasn't saved or was already enacted.
+    static func dosingValues(ofDeterminationWithID id: UUID, on context: NSManagedObjectContext) async throws
+        -> (NSDecimalNumber?, TimeInterval?, NSDecimalNumber?)?
     {
-        let context = CoreDataStack.shared.newTaskContext()
-        context.name = "setValues"
-        return try await context.perform {
-            do {
-                let determination = try context.existingObject(with: determinationID) as? OrefDetermination
+        try await context.perform {
+            let request = OrefDetermination.fetchRequest() as NSFetchRequest<OrefDetermination>
+            request.predicate = NSPredicate(format: "id == %@", id as CVarArg)
+            request.fetchLimit = 1
+            guard let determination = try context.fetch(request).first, !determination.enacted else { return nil }
 
-                let rate = determination?.rate
-                let duration = determination?.duration.flatMap { TimeInterval(truncating: $0) * 60 }
-                let smbToDeliver = determination?.smbToDeliver ?? 0
+            let rate = determination.rate
+            let duration = determination.duration.flatMap { TimeInterval(truncating: $0) * 60 }
+            let smbToDeliver = determination.smbToDeliver ?? 0
 
-                return (rate, duration, smbToDeliver)
-            } catch {
-                throw error
-            }
+            return (rate, duration, smbToDeliver)
         }
     }
 
@@ -906,7 +1168,17 @@ final class BaseAPSManager: APSManager, Injectable {
     }
 
     private func performBolus(pump: PumpManager, smbToDeliver: NSDecimalNumber) async throws {
-        try await pump.enactBolus(units: smbToDeliver.decimalValue.nearestDouble, automatic: true)
+        // Safety clamp: an automatic SMB must never exceed the user's configured Max Bolus, mirroring
+        // the manual path (roundBolus). Guards against an over-large determination (e.g. a Boost
+        // override) reaching the pump unclamped.
+        //
+        // The requested volume is not re-rounded, following the same reasoning as performBasal
+        // above: the algorithm already floored it against the pump's table, and the Decimal -> Double
+        // hop can land a hair low and cost a whole increment. Only the cap goes through
+        // roundToSupportedBolusVolume, so a clamped dose is still a volume the pump can deliver.
+        let requested = smbToDeliver.decimalValue.nearestDouble
+        let maxBolus = pump.roundToSupportedBolusVolume(units: settingsManager.pumpSettings.maxBolus.nearestDouble)
+        try await pump.enactBolus(units: min(requested, maxBolus), automatic: true)
         bolusProgress.send(0)
     }
 
@@ -945,6 +1217,643 @@ final class BaseAPSManager: APSManager, Injectable {
     private func roundDouble(_ double: Double, _ digits: Double) -> Double {
         let rounded = round(Double(double) * pow(10, digits)) / pow(10, digits)
         return rounded
+    }
+
+    // Boost auto-config knobs: the shared BoostAutoConfigKnob enum lives in BoostV5Core (with the
+    // per-knob resolution helpers). maxIOB / maxBolus are deliberately NOT managed in Trio: the
+    // suggestion merely carries the user's existing values over, so writing them back would be an
+    // identity write.
+
+    /// Current value of a double knob in `p` (the Preferences struct always has a value, so
+    /// "stored" == current). `fastCarbConfirm` is boolean and never reaches this.
+    private static func boostKnobValue(_ knob: BoostAutoConfigKnob, _ p: Preferences) -> Double {
+        func dbl(_ d: Decimal) -> Double { Double(truncating: d as NSNumber) }
+        switch knob {
+        case .aggression: return dbl(p.boostV5Aggression)
+        case .hypoCaution: return dbl(p.boostV5HypoCaution)
+        case .confirmedCapU: return dbl(p.boostV5ConfirmedCapU)
+        case .committedCapU: return dbl(p.boostV5CommittedCapU)
+        case .cumulativeSmbCap60Min: return dbl(p.boostCumulativeSmbCap60Min)
+        case .boostBolus: return dbl(p.boostBolus)
+        case .primerCapU: return dbl(p.boostV5PrimerCapU)
+        case .aggressiveEarlyConfirm,
+             .fastCarbConfirm,
+             .primerTbrFallback,
+             .velocityBudgetFloor: return 0 // boolean knobs — handled separately by the caller
+        }
+    }
+
+    /// "User (or an imported preset) has tuned this knob": the caps use their explicit per-knob
+    /// `…UserSet` flags (set only when the user moves the slider) OR the any-era
+    /// value-vs-factory test; the remaining knobs use the value test alone. The value test
+    /// recognises EVERY factory default the knob has ever shipped with (AAPS fe9d8a1a13 amendment
+    /// #1 — Trio's cap defaults changed in 5cf1abb84, so a Preferences JSON persisted before
+    /// 2026-06-26 carries 1.0/0.25 that must read as at-factory, not user-tuned).
+    private static func boostKnobUserTuned(
+        _ knob: BoostAutoConfigKnob,
+        _ p: Preferences,
+        stock: Preferences
+    ) -> Bool {
+        switch knob {
+        case .fastCarbConfirm:
+            return p.boostV5FastCarbConfirm != stock.boostV5FastCarbConfirm
+        case .aggressiveEarlyConfirm:
+            return p.boostV5AggressiveEarlyConfirm != stock.boostV5AggressiveEarlyConfirm
+        case .velocityBudgetFloor:
+            return p.boostV5VelocityBudgetActive != stock.boostV5VelocityBudgetActive
+        case .primerTbrFallback:
+            return p.boostV5PrimerTbrFallback != stock.boostV5PrimerTbrFallback
+        case .confirmedCapU where p.boostV5ConfirmedCapUUserSet,
+             .committedCapU where p.boostV5CommittedCapUUserSet,
+             .cumulativeSmbCap60Min where p.boostCumulativeSmbCap60MinUserSet:
+            return true
+        default:
+            return BoostV5AutoConfigApply.isUserTuned(
+                storedValue: boostKnobValue(knob, p),
+                factoryDefaults: BoostV5AutoConfigApply.factoryDefaults(
+                    knob, currentDefault: boostKnobValue(knob, stock)
+                )
+            )
+        }
+    }
+
+    /// The run-now action in Advanced Boost. The same re-derivation as the scheduled one, at least a
+    /// day after the last run of either kind: each run moves a setting at most a quarter of the way
+    /// and some changes wait for two runs to agree, so repeated presses would otherwise step a cap
+    /// up within minutes.
+    func runBoostAutoConfigNow(overrideHypoProtections: Bool) async -> [String] {
+        guard settingsManager.preferences.boostMode == .active else {
+            return ["Auto-config runs only with Boost Active."]
+        }
+        let onboardingDone = BoostAutoConfigKnob.allCases
+            .allSatisfy { settingsManager.preferences.boostV5AutoConfigResolved.contains($0.rawValue) }
+        // Before first set-up has resolved every knob, a re-derivation write would read to onboarding
+        // as set by the person and freeze it (the same reason the scheduled run waits).
+        guard onboardingDone else {
+            return ["First set-up has not finished yet. It runs on the loop once Boost is Active and there is enough history."]
+        }
+        guard BoostRedriveStore.tryBeginRun() else {
+            return ["An auto-config run is already in progress."]
+        }
+        defer { BoostRedriveStore.endRun() }
+        if let hours = BoostRedriveStore.hoursSinceLastRun(now: Date()), hours < 24 {
+            return [String(
+                format: "Auto-config last ran %.0f hours ago. Runs are at least 24 hours apart; the next is possible in %.0f hours.",
+                hours, (24 - hours).rounded(.up)
+            )]
+        }
+        return await redriveBoostAutoConfig(overrideHypoProtections: overrideHypoProtections)
+    }
+
+    /// Auto-config: when the user runs Boost V5 active, seed the V5 knobs from their own
+    /// last-14-day prior (oref) dosing + glycaemia. Suggestion-only: writes a knob ONLY while the
+    /// user hasn't tuned it (caps: `…UserSet` flag; others: value differs from EVERY factory
+    /// default the knob ever shipped with — old-build users aren't frozen at an old era's value,
+    /// AAPS fe9d8a1a13). Dose-cap RAISES are additionally held back (surfaced as suggestions via
+    /// the router) when the 14-day TBR<70 exceeds `BoostV5AutoConfigApply.tbrRaiseGuardPct`.
+    /// Each knob resolves individually (AAPS b2c0705e5e, see `BoostV5AutoConfigApply`): applied
+    /// once, or skipped-because-user-tuned, or held-as-TBR-suggestion, and then never revisited —
+    /// the legacy global `boostV5AutoConfigDone` one-shot suppressed knobs ADDED to auto-config
+    /// later (and could be carried in via a settings import); a set legacy flag migrates to
+    /// per-knob marks (tuned knobs resolved, at-stock knobs re-derivable) and is cleared. A
+    /// versioned schema re-migration (AAPS 131923247e) re-audits persisted marks when the
+    /// resolution semantics change. If there isn't enough history yet, nothing resolves and every
+    /// open knob retries on a later cycle. Fully self-contained — any error is logged and
+    /// swallowed, never affecting dosing.
+    ///
+    /// NOTE: written against verified Trio APIs but NOT yet compiled in Xcode — confirm the field
+    /// names `PumpHistoryEvent.timestamp`, `GlucoseStored.glucose`/`.date`, and `pumpSettings.maxBolus`
+    /// on first build.
+    /// Periodic re-derivation of the derived Boost knobs (AAPS 2026-08-03, second revision).
+    ///
+    /// Runs off the dose path on a 7-day cadence over a 28-day window. The decision is entirely in
+    /// the unit-tested `BoostV5AutoConfigApply.redrive`; this gathers the history, supplies the
+    /// baseline and pending ledgers, and writes what it is told to. Every failure is logged and
+    /// swallowed.
+    ///
+    /// Note the window differs from onboarding's 14 days. Two independent 14-day derivations of the
+    /// same fortnight differ by 0.69 U [0.30, 1.17] on the confirmed cap, which is noise-dominated
+    /// for tracking a drift.
+    @discardableResult private func redriveBoostAutoConfig(overrideHypoProtections: Bool = false) async -> [String] {
+        BoostRedriveStore.markRun(now: Date())
+        do {
+            let since = Date().addingTimeInterval(-Double(BoostRedriveStore.windowDays) * 86400)
+            let glucoseContext = CoreDataStack.shared.newTaskContext()
+            glucoseContext.name = "boostRedriveGlucose"
+            let summary: (values: [Int], firstDate: Date)? = try await glucoseContext.perform {
+                let glucose = try self.fetchGlucose(
+                    on: glucoseContext,
+                    predicate: NSPredicate(format: "date >= %@", since as NSDate),
+                    // No count limit: a one-minute CGM stores 1,440 readings a day, and a cap kept
+                    // only the newest few days, so the history never reached the 7-day minimum.
+                    batchSize: 1000
+                )
+                let values = glucose.compactMap { Int($0.glucose) }.filter { (20 ... 600).contains($0) }
+                guard !values.isEmpty else { return nil }
+                return (values, glucose.compactMap(\.date).min() ?? since)
+            }
+            guard let summary else {
+                debug(.loop, "BoostV5 re-derivation: no glucose in the window — skipped")
+                return ["No glucose in the last \(BoostRedriveStore.windowDays) days, so nothing was changed."]
+            }
+            let values = summary.values
+            let n = values.count
+            let tbr70 = 100.0 * Double(values.filter { $0 < 70 }.count) / Double(n)
+            let sev54 = 100.0 * Double(values.filter { $0 < 54 }.count) / Double(n)
+            let meanBg = Double(values.reduce(0, +)) / Double(n)
+            let daysWithData = max(1, Int(Date().timeIntervalSince(summary.firstDate) / 86400))
+
+            let history = (try? await pumpHistoryStorage.getPumpHistory()) ?? []
+            let recent = history.filter { $0.timestamp >= since && ($0.type == .bolus || $0.type == .smb) }
+            func amt(_ e: PumpHistoryEvent) -> Double? {
+                e.amount.map { Double(truncating: $0 as NSNumber) }.flatMap { $0 > 0 ? $0 : nil }
+            }
+            let smb = recent.filter { $0.isSMB == true || $0.type == .smb }.compactMap(amt)
+            let manual = recent.filter { !($0.isSMB == true || $0.type == .smb) }.compactMap(amt)
+
+            var tddMedian = (smb + manual).reduce(0, +) / Double(daysWithData)
+            if let pm = pumpManager {
+                let windowHistory = history.filter { $0.timestamp >= since }
+                let basalProfile = (try? await storage.retrieveAsync(
+                    OpenAPS.Settings.basalProfile, as: [BasalProfileEntry].self
+                )) ?? []
+                if let tdd = try? await tddStorage.calculateTDD(
+                    pumpManager: pm, pumpHistory: windowHistory, basalProfile: basalProfile
+                ) {
+                    let daily = Double(truncating: tdd.total as NSNumber) / Double(daysWithData)
+                    if (5.0 ... 200.0).contains(daily) { tddMedian = daily }
+                }
+            }
+
+            let maxBolus = Double(truncating: settingsManager.pumpSettings.maxBolus as NSNumber)
+            guard let s = BoostV5AutoConfig.compute(BoostV5AutoConfig.PriorDosing(
+                daysWithData: daysWithData, bgReadingCount: n, tddMedianU: tddMedian,
+                manualBolusesU: manual, smbAmountsU: smb,
+                tbrBelow70Pct: tbr70, timeBelow54Pct: sev54, meanGlucoseMgdl: meanBg,
+                currentMaxBolusU: maxBolus
+            )) else {
+                debug(.loop, "BoostV5 re-derivation: insufficient history (days=\(daysWithData), bg=\(n))")
+                return ["Not enough history yet (\(daysWithData) days, \(n) readings), so nothing was changed."]
+            }
+
+            // When the override lifts a guard that would otherwise hold, this run's votes go to a
+            // separate ledger: a scheduled run must not complete a two-run confirmation with them.
+            let separateVotes = BoostRedriveStore.voteLedger(
+                overrideLiftsGuard: overrideHypoProtections &&
+                    BoostV5AutoConfigApply.raiseGuardTripped(tbrBelow70Pct: tbr70, timeBelow54Pct: sev54)
+            )
+            var prefs = settingsManager.preferences
+            let stock = Preferences()
+            let resolutions = BoostV5AutoConfigApply.redrive(
+                suggestion: s,
+                tbrBelow70Pct: tbr70,
+                timeBelow54Pct: sev54,
+                overrideHypoProtections: overrideHypoProtections,
+                storedValue: { Self.boostKnobValue($0, prefs) },
+                currentDefault: { Self.boostKnobValue($0, stock) },
+                baselineValue: { BoostRedriveStore.baseline($0) },
+                pendingValue: { BoostRedriveStore.pending($0, overridden: separateVotes) },
+                put: { knob, value in
+                    switch knob {
+                    case .aggression: prefs.boostV5Aggression = Decimal(value)
+                    case .hypoCaution: prefs.boostV5HypoCaution = Decimal(value)
+                    case .confirmedCapU: prefs.boostV5ConfirmedCapU = Decimal(value)
+                    case .committedCapU: prefs.boostV5CommittedCapU = Decimal(value)
+                    case .cumulativeSmbCap60Min: prefs.boostCumulativeSmbCap60Min = Decimal(value)
+                    case .boostBolus: prefs.boostBolus = Decimal(value)
+                    case .primerCapU: prefs.boostV5PrimerCapU = Decimal(value)
+                    case .aggressiveEarlyConfirm,
+                         .fastCarbConfirm,
+                         .primerTbrFallback,
+                         .velocityBudgetFloor: break // the on/off settings are re-evaluated below
+                    }
+                },
+                setBaseline: { BoostRedriveStore.setBaseline($0, $1) },
+                setPending: { BoostRedriveStore.setPending($0, $1, overridden: separateVotes) },
+                isUserTuned: { Self.boostKnobUserTuned($0, prefs, stock: stock) },
+                lastWritten: { BoostRedriveStore.lastWritten($0) },
+                recordWritten: { BoostRedriveStore.recordWritten($0, $1) }
+            )
+            // Primer delivery route and the two insulin-adding switches, re-evaluated each window
+            // (AAPS Boost 6.3.0, audit 16). The derivation's primerTbrFallback is the negation of
+            // its well-controlled verdict.
+            let route = BoostV5AutoConfigApply.resolvePrimerRoute(
+                wellControlled: !s.primerTbrFallback,
+                bgReadings: n,
+                previousWellControlled: BoostRedriveStore.pendingFlag(BoostV5AutoConfigApply.primerRoutePrevWcKey),
+                stored: prefs.boostV5PrimerTbrFallback,
+                lastWritten: BoostRedriveStore.lastWrittenBool(.primerTbrFallback),
+                put: { prefs.boostV5PrimerTbrFallback = $0 },
+                recordWritten: { BoostRedriveStore.recordWrittenBool(.primerTbrFallback, $0) },
+                recordWellControlled: { BoostRedriveStore.setPendingFlag(BoostV5AutoConfigApply.primerRoutePrevWcKey, $0) }
+            )
+            debug(.loop, "BoostV5 re-derivation: primerTbrFallback → \(route.reason)")
+            let raiseGuard = BoostV5AutoConfigApply.raiseGuardTripped(
+                tbrBelow70Pct: tbr70, timeBelow54Pct: sev54, overridden: overrideHypoProtections
+            )
+            if overrideHypoProtections {
+                debug(.loop, "BoostV5 re-derivation: hypo protections overridden by the person for this run")
+            }
+            var switchLines: [String] = []
+            for (knob, allowsOn) in [
+                (BoostAutoConfigKnob.aggressiveEarlyConfirm, s.aggressiveEarlyConfirm),
+                (.fastCarbConfirm, s.fastCarbConfirm)
+            ] {
+                let verdictKey = BoostV5AutoConfigApply.switchPreviousVerdictKey(knob)
+                let isAec = knob == .aggressiveEarlyConfirm
+                let r = BoostV5AutoConfigApply.resolveInsulinAddingSwitch(
+                    allowsOn: allowsOn,
+                    raiseGuard: raiseGuard,
+                    bgReadings: n,
+                    previousAllowsOn: BoostRedriveStore.pendingFlag(verdictKey, overridden: separateVotes),
+                    stored: isAec ? prefs.boostV5AggressiveEarlyConfirm : prefs.boostV5FastCarbConfirm,
+                    defaultValue: isAec ? stock.boostV5AggressiveEarlyConfirm : stock.boostV5FastCarbConfirm,
+                    lastWritten: BoostRedriveStore.lastWrittenBool(knob),
+                    userMarked: BoostRedriveStore.lastWritten(knob) == BoostV5AutoConfigApply.switchUserSetMark,
+                    put: { if isAec { prefs.boostV5AggressiveEarlyConfirm = $0 } else { prefs.boostV5FastCarbConfirm = $0 } },
+                    recordWritten: { BoostRedriveStore.recordWrittenBool(knob, $0) },
+                    recordVerdict: { BoostRedriveStore.setPendingFlag(verdictKey, $0, overridden: separateVotes) }
+                )
+                debug(.loop, "BoostV5 re-derivation: \(knob.rawValue) → \(r.reason)")
+                switchLines.append("\(knob.rawValue): \(r.reason)")
+            }
+            settingsManager.preferences = prefs
+            for r in resolutions {
+                debug(.loop, "BoostV5 re-derivation: \(r.knob.rawValue) → \(r.reason)")
+            }
+            let header = String(
+                format: "%d days, %d readings. Time below 70: %.1f%%, below 54: %.1f%%.%@",
+                daysWithData, n, tbr70, sev54, overrideHypoProtections ? " Hypo protections overridden." : ""
+            )
+            return [header] + resolutions.map { "\($0.knob.rawValue): \($0.reason)" } +
+                ["primerTbrFallback: \(route.reason)"] + switchLines
+        } catch {
+            debug(.loop, "BoostV5 re-derivation failed (non-fatal): \(error)")
+            return ["Auto-config failed: \(error.localizedDescription)"]
+        }
+    }
+
+    /// Sets the two SMB basal-minutes settings to Boost's starting values the first time Boost is
+    /// active, where they are above them (AAPS Boost 6.3.2 `seedSmbMinutes`; see
+    /// `BoostV5AutoConfigApply.seedSmbBasalMinutes` for why above rather than unset). Once only:
+    /// afterwards they are the person's to change. Whether it has run is bookkeeping, so it
+    /// lives in UserDefaults like the other Boost stores.
+    private func seedBoostSmbBasalMinutes() {
+        var prefs = settingsManager.preferences
+        guard prefs.boostMode == .active else { return }
+        let seededKey = "boost.smbBasalMinutesSeeded"
+        let r = BoostV5AutoConfigApply.seedSmbBasalMinutes(
+            smb: Double(truncating: prefs.maxSMBBasalMinutes as NSNumber),
+            uam: Double(truncating: prefs.maxUAMSMBBasalMinutes as NSNumber),
+            alreadySeeded: UserDefaults.standard.bool(forKey: seededKey)
+        )
+        UserDefaults.standard.set(true, forKey: seededKey)
+        var written: [String] = []
+        if let v = r.smb { prefs.maxSMBBasalMinutes = Decimal(v)
+            written.append("standard \(Int(v))") }
+        if let v = r.uam { prefs.maxUAMSMBBasalMinutes = Decimal(v)
+            written.append("UAM \(Int(v))") }
+        guard !written.isEmpty else { return }
+        settingsManager.preferences = prefs // persists + notifies via SettingsManager.didSet
+
+        let what = written.joined(separator: "; ") + " minutes of basal"
+        debug(.loop, "Boost SMB basal minutes set to Boost's starting values: \(what)")
+        let content = Alert.Content(
+            title: String(localized: "Boost SMB limits"),
+            body: "Boost set the largest microbolus to its starting values: \(what). You can change them in the SMB settings.",
+            acknowledgeActionButtonLabel: String(localized: "OK")
+        )
+        trioAlertManager.issueAlert(Alert(
+            identifier: Alert.Identifier(
+                managerIdentifier: "trio.boost",
+                alertIdentifier: "boost.smbBasalMinutesSeed"
+            ),
+            foregroundContent: content,
+            backgroundContent: content,
+            trigger: .immediate,
+            interruptionLevel: .active,
+            sound: nil
+        ))
+    }
+
+    /// Writes the result of `DynIsf.reconcileSensitivitySettings` back to preferences (AAPS
+    /// `applySensitivitySettingsReconcile`, 3d9d471dbb and f393d02e55). With TDD-based ISF off, BG
+    /// impact on ISF is set to 0; when TDD-based ISF is switched on, it is set back to the factory
+    /// value once, detected from the state recorded at the previous run. No record only records,
+    /// so an upgrade leaves a TDD user's BG impact as it is. The TDD state is bookkeeping rather than
+    /// a setting, so it lives in UserDefaults, as the other Boost stores do.
+    private func reconcileBoostSensitivitySettings() {
+        var prefs = settingsManager.preferences
+        guard prefs.boostMode != .off else { return }
+
+        let lastUseTddKey = "boost.lastUseTdd"
+        let lastUseTdd = UserDefaults.standard.object(forKey: lastUseTddKey) as? Bool
+        let useTdd = prefs.boostUseTdd
+        let velocityOnPct = Double(truncating: Preferences().boostDynIsfVelocity as NSNumber)
+        let r = DynIsf.reconcileSensitivitySettings(
+            useTdd: useTdd,
+            velocityPct: Double(truncating: prefs.boostDynIsfVelocity as NSNumber),
+            tddJustEnabled: DynIsf.isTddJustEnabled(lastUseTdd: lastUseTdd, useTdd: useTdd),
+            velocityOnPct: velocityOnPct
+        )
+        if lastUseTdd != useTdd { UserDefaults.standard.set(useTdd, forKey: lastUseTddKey) }
+        guard r.changed else { return }
+
+        prefs.boostDynIsfVelocity = Decimal(r.velocityPct)
+        settingsManager.preferences = prefs // persists + notifies via SettingsManager.didSet
+
+        let what = "BG impact on ISF set to \(Int(r.velocityPct))%"
+        let why = r.zeroedVelocity ? "TDD-based ISF is off" : "TDD-based ISF was switched on"
+        debug(.loop, "Boost sensitivity settings: \(what) (\(why))")
+        let content = Alert.Content(
+            title: String(localized: "Boost sensitivity settings"),
+            body: "Boost: \(what), because \(why).",
+            acknowledgeActionButtonLabel: String(localized: "OK")
+        )
+        trioAlertManager.issueAlert(Alert(
+            identifier: Alert.Identifier(
+                managerIdentifier: "trio.boost",
+                alertIdentifier: "boost.sensitivitySettings"
+            ),
+            foregroundContent: content,
+            backgroundContent: content,
+            trigger: .immediate,
+            interruptionLevel: .active,
+            sound: nil
+        ))
+    }
+
+    private func maybeAutoConfigureBoostV5() async {
+        guard settingsManager.preferences.boostMode == .active else { return }
+
+        let stock = Preferences() // factory defaults, for the value-vs-default tuned test
+
+        // Migration from the legacy global one-shot flag: mark resolved ONLY knobs the user (or
+        // the old run) moved off their factory default — never rewritten; knobs still AT stock
+        // become eligible again (rescues installs where a consumed/imported flag wrongly skipped
+        // them). Clearing the flag makes the migration one-shot. (AAPS b2c0705e5e.)
+        if settingsManager.preferences.boostV5AutoConfigDone {
+            var prefs = settingsManager.preferences
+            let migrated = BoostV5AutoConfigApply.migrateLegacyDoneFlag(
+                knobs: BoostAutoConfigKnob.allCases,
+                isUserTuned: { Self.boostKnobUserTuned($0, prefs, stock: stock) },
+                markResolved: { knob in
+                    if !prefs.boostV5AutoConfigResolved.contains(knob.rawValue) {
+                        prefs.boostV5AutoConfigResolved.append(knob.rawValue)
+                    }
+                }
+            )
+            prefs.boostV5AutoConfigDone = false
+            settingsManager.preferences = prefs
+            debug(
+                .loop,
+                "BoostV5 auto-config: migrated legacy done-flag → per-knob; resolved=\(migrated.map(\.rawValue))"
+            )
+        }
+
+        // Versioned re-migration of the persisted resolved marks (idempotent; stamps the schema
+        // version; MUST run before the steady-state early-return — a stranded install has every
+        // knob resolved). v2 re-opens knobs an era-blind isUserTuned could have mis-resolved at
+        // OLD factory values. Mirrors AAPS 131923247e; on Trio no RELEASED build ever persisted
+        // era-blind marks (per-knob resolution + historical awareness land together), so this is
+        // a scaffold + source-builder rescue — see BoostV5AutoConfigApply.autoConfigSchemaVersion.
+        if settingsManager.preferences.boostV5AutoConfigSchemaVersion < BoostV5AutoConfigApply.autoConfigSchemaVersion {
+            var prefs = settingsManager.preferences
+            let reopened = BoostV5AutoConfigApply.runSchemaMigrations(
+                storedVersion: prefs.boostV5AutoConfigSchemaVersion,
+                knobs: BoostAutoConfigKnob.doubleKnobs,
+                isResolved: { prefs.boostV5AutoConfigResolved.contains($0.rawValue) },
+                isUserTuned: { Self.boostKnobUserTuned($0, prefs, stock: stock) },
+                clearResolved: { knob in prefs.boostV5AutoConfigResolved.removeAll { $0 == knob.rawValue } },
+                setVersion: { prefs.boostV5AutoConfigSchemaVersion = $0 }
+            )
+            settingsManager.preferences = prefs
+            for knob in reopened {
+                debug(
+                    .loop,
+                    "BoostV5 auto-config re-migration v2: \(knob.rawValue) value " +
+                        "\(Self.boostKnobValue(knob, prefs)) matches historical factory — re-opened for derivation"
+                )
+            }
+        }
+
+        // Steady state: everything resolved → nothing to do (cheap check, no data pulls).
+        let resolvedNow = settingsManager.preferences.boostV5AutoConfigResolved
+        guard !BoostAutoConfigKnob.allCases.allSatisfy({ resolvedNow.contains($0.rawValue) }) else { return }
+        do {
+            let since = Date().addingTimeInterval(-14 * 86400)
+
+            // Glycaemia (last 14 days). dev's `fetchGlucose` is synchronous and context-bound, so
+            // both the fetch and every read of the returned managed objects happen inside the
+            // context's `perform` block; only plain values cross back out.
+            let glucoseContext = CoreDataStack.shared.newTaskContext()
+            glucoseContext.name = "boostAutoConfigGlucose"
+            let summary: (values: [Int], firstDate: Date)? = try await glucoseContext.perform {
+                let glucose = try self.fetchGlucose(
+                    on: glucoseContext,
+                    predicate: NSPredicate(format: "date >= %@", since as NSDate),
+                    // No count limit: a one-minute CGM stores 1,440 readings a day, and a cap kept
+                    // only the newest few days, so the history never reached the 7-day minimum.
+                    batchSize: 1000
+                )
+                let values = glucose.compactMap { Int($0.glucose) }.filter { (20 ... 600).contains($0) }
+                guard !values.isEmpty else { return nil }
+                return (values, glucose.compactMap(\.date).min() ?? since)
+            }
+            guard let summary else { return }
+            let values = summary.values
+            let n = values.count
+            let tbr70 = 100.0 * Double(values.filter { $0 < 70 }.count) / Double(n)
+            let sev54 = 100.0 * Double(values.filter { $0 < 54 }.count) / Double(n)
+            let meanBg = Double(values.reduce(0, +)) / Double(n)
+            let daysWithData = max(1, Int(Date().timeIntervalSince(summary.firstDate) / 86400))
+
+            // Boluses (last 14 days), split into SMB vs manual.
+            let history = (try? await pumpHistoryStorage.getPumpHistory()) ?? []
+            let recent = history.filter { ($0.timestamp) >= since && ($0.type == .bolus || $0.type == .smb) }
+            func amt(_ e: PumpHistoryEvent) -> Double? { e.amount.map { Double(truncating: $0 as NSNumber) }
+                .flatMap { $0 > 0 ? $0 : nil } }
+            let smb = recent.filter { $0.isSMB == true || $0.type == .smb }.compactMap(amt)
+            let manual = recent.filter { !($0.isSMB == true || $0.type == .smb) }.compactMap(amt)
+
+            // True daily TDD (basal + bolus) via TDDStorage over the 14-day history, with a sanity
+            // guard; falls back to the conservative bolus-only estimate if unavailable/implausible.
+            var tddMedian = (smb + manual).reduce(0, +) / Double(daysWithData) // fallback: bolus-only
+            if let pm = pumpManager {
+                let history14d = history.filter { $0.timestamp >= since }
+                let basalProfile = (try? await storage.retrieveAsync(
+                    OpenAPS.Settings.basalProfile, as: [BasalProfileEntry].self
+                )) ?? []
+                if let tdd = try? await tddStorage.calculateTDD(
+                    pumpManager: pm, pumpHistory: history14d, basalProfile: basalProfile
+                ) {
+                    let daily = Double(truncating: tdd.total as NSNumber) / Double(daysWithData)
+                    if (5.0 ... 200.0).contains(daily) { tddMedian = daily }
+                }
+            }
+
+            let maxBolus = Double(truncating: settingsManager.pumpSettings.maxBolus as NSNumber)
+
+            guard let s = BoostV5AutoConfig.compute(BoostV5AutoConfig.PriorDosing(
+                daysWithData: daysWithData, bgReadingCount: n, tddMedianU: tddMedian,
+                manualBolusesU: manual, smbAmountsU: smb,
+                tbrBelow70Pct: tbr70, timeBelow54Pct: sev54, meanGlucoseMgdl: meanBg,
+                currentMaxBolusU: maxBolus
+            )) else {
+                // Nothing resolves here: every open knob stays eligible and genuinely retries next cycle.
+                debug(.loop, "BoostV5 auto-config: insufficient history (days=\(daysWithData), bg=\(n)) — will retry")
+                return
+            }
+
+            // Per-knob suggestion-only seeding (AAPS b2c0705e5e + fe9d8a1a13, via
+            // BoostV5AutoConfigApply): each open knob is applied unless the user tuned it (caps:
+            // explicit `…UserSet` flag OR value off EVERY-era factory; others: value off factory
+            // default); dose-cap RAISES are held back (suggestion-only) when TBR<70 exceeds the
+            // guard threshold; the cumulative cap is recomputed inside from the final operative
+            // per-shot caps. Either way each knob resolves exactly once and is never revisited.
+            // Tuning one knob never blocks the others.
+            var prefs = settingsManager.preferences
+            func resolved(_ k: BoostAutoConfigKnob) -> Bool { prefs.boostV5AutoConfigResolved.contains(k.rawValue) }
+            func markResolved(_ k: BoostAutoConfigKnob) {
+                if !resolved(k) { prefs.boostV5AutoConfigResolved.append(k.rawValue) }
+            }
+            let resolutions = BoostV5AutoConfigApply.applyAutoConfig(
+                suggestion: s,
+                tbrBelow70Pct: tbr70,
+                timeBelow54Pct: sev54,
+                isResolved: resolved,
+                storedValue: { Self.boostKnobValue($0, prefs) },
+                currentDefault: { Self.boostKnobValue($0, stock) },
+                isUserTuned: { Self.boostKnobUserTuned($0, prefs, stock: stock) },
+                put: { knob, value in
+                    switch knob {
+                    case .aggression: prefs.boostV5Aggression = Decimal(value)
+                    case .hypoCaution: prefs.boostV5HypoCaution = Decimal(value)
+                    case .confirmedCapU: prefs.boostV5ConfirmedCapU = Decimal(value)
+                    case .committedCapU: prefs.boostV5CommittedCapU = Decimal(value)
+                    case .cumulativeSmbCap60Min: prefs.boostCumulativeSmbCap60Min = Decimal(value)
+                    case .boostBolus: prefs.boostBolus = Decimal(value)
+                    case .primerCapU: prefs.boostV5PrimerCapU = Decimal(value)
+                    case .aggressiveEarlyConfirm,
+                         .fastCarbConfirm,
+                         .primerTbrFallback,
+                         .velocityBudgetFloor: break // boolean knobs handled below
+                    }
+                },
+                markResolved: markResolved,
+                recordWritten: { BoostRedriveStore.recordWritten($0, $1) }
+            )
+            // Boolean knob (mirrors the Kotlin plugin): apply only while still at the factory
+            // default, then resolve either way.
+            var fastCarbApplied: String?
+            if !resolved(.fastCarbConfirm) {
+                if prefs.boostV5FastCarbConfirm != stock.boostV5FastCarbConfirm {
+                    // Off its default before onboarding: the user's, so re-derivation never changes it.
+                    BoostRedriveStore.recordWritten(.fastCarbConfirm, BoostV5AutoConfigApply.switchUserSetMark)
+                }
+                if prefs.boostV5FastCarbConfirm == stock.boostV5FastCarbConfirm {
+                    prefs.boostV5FastCarbConfirm = s.fastCarbConfirm
+                    BoostRedriveStore.recordWrittenBool(.fastCarbConfirm, s.fastCarbConfirm)
+                    if s.fastCarbConfirm != stock.boostV5FastCarbConfirm {
+                        fastCarbApplied = "fastCarbConfirm=\(s.fastCarbConfirm)"
+                    }
+                }
+                markResolved(.fastCarbConfirm)
+            }
+            // 2026-07-17 (AAPS 3ea7479572): the two insulin-adding switches follow the same
+            // once-only boolean resolution, applied while the preference still sits at its factory
+            // default and marked resolved either way. They derive from the strict well-controlled
+            // cut rather than the hypo-prone one, so a user the data does not clear gets neither.
+            var booleanApplied: [String] = fastCarbApplied.map { [$0] } ?? []
+            if !resolved(.aggressiveEarlyConfirm) {
+                if prefs.boostV5AggressiveEarlyConfirm != stock.boostV5AggressiveEarlyConfirm {
+                    BoostRedriveStore.recordWritten(.aggressiveEarlyConfirm, BoostV5AutoConfigApply.switchUserSetMark)
+                }
+                if prefs.boostV5AggressiveEarlyConfirm == stock.boostV5AggressiveEarlyConfirm {
+                    prefs.boostV5AggressiveEarlyConfirm = s.aggressiveEarlyConfirm
+                    BoostRedriveStore.recordWrittenBool(.aggressiveEarlyConfirm, s.aggressiveEarlyConfirm)
+                    if s.aggressiveEarlyConfirm != stock.boostV5AggressiveEarlyConfirm {
+                        booleanApplied.append("aggressiveEarlyConfirm=\(s.aggressiveEarlyConfirm)")
+                    }
+                }
+                markResolved(.aggressiveEarlyConfirm)
+            }
+            if !resolved(.velocityBudgetFloor) {
+                if prefs.boostV5VelocityBudgetActive == stock.boostV5VelocityBudgetActive {
+                    prefs.boostV5VelocityBudgetActive = s.velocityBudgetFloor
+                    BoostRedriveStore.recordWrittenBool(.velocityBudgetFloor, s.velocityBudgetFloor)
+                    if s.velocityBudgetFloor != stock.boostV5VelocityBudgetActive {
+                        booleanApplied.append("velocityBudgetFloor=\(s.velocityBudgetFloor)")
+                    }
+                }
+                markResolved(.velocityBudgetFloor)
+            }
+            if !resolved(.primerTbrFallback) {
+                if prefs.boostV5PrimerTbrFallback == stock.boostV5PrimerTbrFallback {
+                    prefs.boostV5PrimerTbrFallback = s.primerTbrFallback
+                    BoostRedriveStore.recordWrittenBool(.primerTbrFallback, s.primerTbrFallback)
+                    if s.primerTbrFallback != stock.boostV5PrimerTbrFallback {
+                        booleanApplied.append("primerTbrFallback=\(s.primerTbrFallback)")
+                    }
+                }
+                markResolved(.primerTbrFallback)
+            }
+            settingsManager.preferences = prefs // persists + notifies via SettingsManager.didSet
+
+            // Log every classification verbatim so field diagnosis never needs inference
+            // (AAPS fe9d8a1a13).
+            for r in resolutions {
+                debug(.loop, "BoostV5 auto-config: \(r.knob.rawValue) → \(r.reason)")
+            }
+            let applied = resolutions.filter { $0.outcome == .applied }
+                .map { "\($0.knob.rawValue)=\($0.suggestedValue)" } + booleanApplied
+            debug(.loop, "BoostV5 auto-config applied \(applied) from \(daysWithData)d history: \(s.rationale)")
+
+            // Surface a user notification only when something actually changed or a cap raise was
+            // held back as a suggestion (AAPS fe9d8a1a13 — TBR raise-guard; Trio idiom:
+            // router.alertMessage). Announcing "configured" while changing nothing would be the
+            // confusing behaviour the AAPS banner logic avoids.
+            let heldSuggestions = resolutions.filter { $0.outcome == .suggestedNotAppliedTbr }
+                .map { r -> String in
+                    // Name whichever guard(s) actually tripped (<70 raise-guard and/or the
+                    // 2026-07-07 <54 severe co-guard) so the user sees why the raise was held.
+                    var why: [String] = []
+                    if tbr70 > BoostV5AutoConfigApply.tbrRaiseGuardPct {
+                        why.append("time-below-70 is \((tbr70 * 10).rounded() / 10)%")
+                    }
+                    if sev54 >= BoostV5AutoConfigApply.tbr54RaiseGuardPct {
+                        why.append("time-below-54 is \((sev54 * 10).rounded() / 10)%")
+                    }
+                    return "\(r.knob.rawValue): suggested \(r.suggestedValue) U from your history — not auto-applied " +
+                        "because \(why.joined(separator: " and ")); set manually if desired"
+                }
+            if !applied.isEmpty || !heldSuggestions.isEmpty {
+                let pretty = (applied + heldSuggestions).map { "• \($0)" }.joined(separator: "\n")
+                // dev removed the lightweight `router.alertMessage`/`MessageContent`
+                // banner system; surface this the same way dev migrated those info
+                // banners — a one-shot info Alert through TrioAlertManager.
+                let content = Alert.Content(
+                    title: String(localized: "Boost V6 auto-config"),
+                    body: "Boost V6 set \(applied.count) setting(s) from your last 14 days " +
+                        "(your other settings were kept):\n\(pretty)",
+                    acknowledgeActionButtonLabel: String(localized: "OK")
+                )
+                let alert = Alert(
+                    identifier: Alert.Identifier(
+                        managerIdentifier: "trio.boost",
+                        alertIdentifier: "boost.autoconfig"
+                    ),
+                    foregroundContent: content,
+                    backgroundContent: content,
+                    trigger: .immediate,
+                    interruptionLevel: .active,
+                    sound: nil
+                )
+                trioAlertManager.issueAlert(alert)
+            }
+        } catch {
+            debug(.loop, "BoostV5 auto-config failed (non-fatal): \(error)")
+        }
     }
 
     /// Synchronously fetches glucose on the given context. Must be called from within a `perform`/`performAndWait` block of that context
@@ -1167,6 +2076,8 @@ extension BaseAPSManager: SettingsObserver {
 
         // Only basal testing clears a running temp. Elsewhere it may be protecting against a low,
         // and dropping back to scheduled basal would remove that protection.
+        // If the watch owns the pump, its loop performs this cleanup on the watch instead.
+        guard UntetheredGate.phoneMayDose else { return }
         guard settings.dosingMode == .basalTesting, previous != .basalTesting else { return }
 
         Task { await cancelAutomaticTempBasal() }
@@ -1206,5 +2117,46 @@ extension PumpManagerStatus {
         let suspended = basalDeliveryState.map { $0.isSuspended || $0 == .pumpInoperable } ?? true
         let type = suspended ? StatusType.suspended : (bolusing ? .bolusing : .normal)
         return PumpStatus(status: type, bolusing: bolusing, suspended: suspended, timestamp: Date())
+    }
+}
+
+/// When the pump last came back to the phone from the watch, or from a look of the watch's at the pod.
+enum PhonePumpReturn {
+    private static let key = "untethered.phonePumpReturnDate"
+    private static let cleanLookKey = "untethered.phonePumpReturnCleanLookDate"
+
+    static var date: Date? {
+        UserDefaults.standard.object(forKey: key) as? Date
+    }
+
+    /// The last return that ended a look only: the watch answered "not holding" for the phone's own session, and the
+    /// pod's delivered total matched the records. Only after such a return may a refused bolus be given by itself: after
+    /// any other (the watch ran a session, released, or the audit booked insulin no record explains) the bolus was
+    /// worked out without insulin the phone didn't know of (Claude Fable's review, 14 November).
+    static var cleanLookDate: Date? {
+        UserDefaults.standard.object(forKey: cleanLookKey) as? Date
+    }
+
+    static func note(_ date: Date = Date(), cleanLook: Bool) {
+        UserDefaults.standard.set(date, forKey: key)
+        if cleanLook { UserDefaults.standard.set(date, forKey: cleanLookKey) }
+    }
+}
+
+/// When the phone last enacted a dose command on the pod: a temp basal or a bolus, automatic or by hand. Sent to the
+/// watch with its state, where it counts as word from the phone besides its readings: a phone that doses is looping,
+/// even when one of its readings didn't come (8 November, 17:21: the watch looked at the pod a minute after the phone's
+/// bolus, its newest reading being 5.5 minutes old). Pod contact alone doesn't count: a phone without a sensor still
+/// reaches the pod for status reads and heartbeats, and that would keep the watch from taking over from a phone that
+/// can't loop (8 November, 11:48 to 14:06).
+enum PhoneLastDose {
+    private static let key = "untethered.phoneLastDoseDate"
+
+    static var date: Date? {
+        UserDefaults.standard.object(forKey: key) as? Date
+    }
+
+    static func note(_ date: Date = Date()) {
+        UserDefaults.standard.set(date, forKey: key)
     }
 }

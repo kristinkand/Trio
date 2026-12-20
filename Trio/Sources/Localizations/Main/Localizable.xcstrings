@@ -414340,7 +414340,453 @@
           }
         }
       }
-    }
+    },
+    " g · " : {
+      "comment" : "Separator in meal-time reminder meal summary"
+    },
+    "–" : {},
+    "%@ Start Here" : {},
+    "%lld days of history" : {},
+    "%lld%% after a prebolus for an unannounced meal" : {},
+    "%lld%% after breakfast" : {},
+    "%lld%% after correction boluses" : {},
+    "%lld%% after dinner" : {},
+    "%lld%% after lunch" : {},
+    "%lld%% after meal boluses" : {},
+    "%lld%% after SMBs for an unannounced meal" : {},
+    "%lld%% after snacks" : {},
+    "%lld%% around midday" : {},
+    "%lld%% at night" : {},
+    "%lld%% between %@ and %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lld%% between %2$@ and %3$@"
+          }
+        }
+      }
+    },
+    "%lld%% in the afternoon" : {},
+    "%lld%% in the evening" : {},
+    "%lld%% in the morning" : {},
+    "%lld%% on day %lld of an infusion site" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lld%% on day %2$lld of an infusion site"
+          }
+        }
+      }
+    },
+    "%lld%% with a manual prebolus" : {},
+    "%lld%% with more than 2 U insulin on board" : {},
+    "%lld×" : {},
+    "3 Months" : {},
+    "A low follows within a few hours of a meal or correction bolus. Often a sign of too much insulin for the carbs or the correction." : {},
+    "A rise at the same clock time each day points to basal. A rise that follows getting up, whenever that is, usually does not." : {},
+    "A rise several hours after a meal is not explained by the carbs alone, so the carb ratio is usually not the setting to change." : {},
+    "About the Scenarios" : {},
+    "Activity Drop" : {},
+    "Advice" : {},
+    "Advice describes what a pattern usually points to. Discuss any change with your care team, and change one setting at a time." : {},
+    "Analysis" : {
+      "comment" : "Title for the settings analysis"
+    },
+    "Analyze" : {},
+    "Analyzing…" : {},
+    "Basal (early morning)" : {},
+    "Basal (night)" : {},
+    "Bolus Then Hypo" : {},
+    "Bring the phone close and open Trio on it, then hand back again. Use Emergency Stop if it isn't coming back." : {},
+    "Can't Check" : {},
+    "Carb entry, then a rise of more than %@ to above %@ within 2 h." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Carb entry, then a rise of more than %1$@ to above %2$@ within 2 h."
+          }
+        }
+      }
+    },
+    "Carb Ratio or meal timing" : {},
+    "CGM Coverage" : {},
+    "CGM data covers only part of this time frame. Scenarios in the gaps are missed." : {},
+    "Change one setting at a time and wait a few days before the next change. Settings that affect everything else come first." : {},
+    "Checking the watch's records…" : {},
+    "Couldn't cancel the automatic temp basal for basal testing: %@" : {},
+    "Couldn't reach the pod. The watch keeps running; bring the phone close to the pod and try again." : {},
+    "Dawn Phenomenon" : {},
+    "Deactivate the pod? It stops delivering insulin and its alarm ends. Remove it, then pair a new pod on the phone." : {},
+    "Deactivating the pod…" : {},
+    "Default usually recommended" : {},
+    "Delayed Meal Rise" : {},
+    "Detected Scenarios" : {},
+    "DIA %@ h" : {},
+    "Discard Pod" : {},
+    "Discard the pod without reaching it? It may keep alarming until you remove it." : {},
+    "Drop of more than %@ within 1 h, during a raised temp target or a reduced-insulin override, or the hour after it. Temp targets and overrides set during a low or within 30 min after it are not counted." : {},
+    "Dropped %@ in %lld min" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Dropped %1$@ in %2$lld min"
+          }
+        }
+      }
+    },
+    "Events" : {},
+    "Few or no meals are logged, so meals are recognised from fast rises instead of carb entries." : {},
+    "Frequent" : {},
+    "Glucose above %@ for more than 3 h without carbs or an unannounced meal." : {},
+    "Glucose below %@ between 00:00 and 06:00." : {},
+    "Glucose drops below range during the night, often hours after the last bolus." : {},
+    "Glucose drops quickly during or after physical activity while insulin on board is still high." : {},
+    "Glucose looks fine after a meal, then rises three to six hours later. Typical for high-fat or high-protein meals." : {},
+    "Glucose rises fast like after a meal, but no carbs were logged, and goes above range. Covers meals left fully to UAM and meals with only a manual prebolus." : {},
+    "Glucose rises in the early morning without any carbs, driven by hormones released before waking." : {},
+    "Glucose rises sharply in the first two hours after a meal, even though carbs were entered and bolused." : {},
+    "Glucose stays high for hours and does not respond as expected to insulin. Can be settings, but also a failing infusion site or illness." : {},
+    "High confidence" : {},
+    "Highs that don't respond to insulin and cluster near the end of a site's life point to the site rather than your settings." : {},
+    "If glucose comes back to target within a few hours, bolus timing is the more likely cause. If it stays high, the carb ratio for that time of day is worth reviewing." : {},
+    "If glucose rises before SMBs ramp up, the prebolus size or timing is the more likely cause. If SMBs stop while glucose keeps rising, look at Max SMB and UAM Basal Minutes and Max IOB." : {},
+    "In range 2 h after a meal, then above %@ 3–6 h after it." : {},
+    "In Your Data" : {},
+    "Infusion site, then ISF" : {},
+    "Insulin Check After Watch Mode" : {},
+    "Insulin that starts with the rise arrives late for fast carbs. A small prebolus or announcing larger meals usually helps more than raising limits, especially if lows follow these meals." : {},
+    "iPhone Is Back" : {},
+    "Last loop %lld min ago" : {},
+    "Looping on the watch" : {},
+    "Nearby" : {},
+    "No carbs" : {},
+    "No glucose" : {},
+    "No insulin" : {},
+    "No pump is connected." : {},
+    "No Sensor Readings" : {},
+    "Not enough glucose data: at least three readings in the last hour are needed." : {},
+    "Not Looping" : {},
+    "Override started." : {},
+    "Override stopped." : {},
+    "Pair a Scale" : {},
+    "Paired Scale" : {},
+    "Phone" : {},
+    "Phone in Charge" : {},
+    "Reaching the pump…" : {},
+    "Resumed" : {},
+    "s" : {
+      "comment" : "Alarm length in seconds"
+    },
+    "Searching for sensor" : {},
+    "Searching…" : {},
+    "Sending to iPhone failed. Please try again." : {},
+    "Show Watch Mode Button" : {},
+    "Start Watch Mode" : {},
+    "Start Without Phone" : {},
+    "Starting…" : {},
+    "Starts with the phone nearby and Trio open on it." : {},
+    "Stop now? The watch lets go of the pump at once, cancels the temp basal and stops looping until the phone takes over." : {},
+    "Syncing History" : {},
+    "Take Back" : {},
+    "Take Back the Pump Now" : {},
+    "Take back the pump?" : {},
+    "Taking over the pump and sensor" : {},
+    "Temp target started." : {},
+    "Temp target stopped." : {},
+    "The algorithm gave no result." : {},
+    "The Apple Watch is running the loop" : {},
+    "The Apple Watch is running the loop. Enter carbs on the watch." : {},
+    "The phone can't reach the pump yet, so it doesn't dose. Keep the phone close to the pod; it keeps trying." : {},
+    "The phone doesn't dose. Bolus and carbs are entered on the watch." : {},
+    "The phone doses again once it has checked the watch's records." : {},
+    "The phone is still taking the pump back from the last session." : {},
+    "The phone must be reachable to start watch mode." : {},
+    "The phone must be reachable to take the pump back. Use Emergency Stop if it isn't coming back." : {},
+    "The pod was deactivated. Pair a new one on the phone." : {},
+    "The pump or CGM can't be handed to the watch." : {},
+    "The pump's configuration could not be read." : {},
+    "The pump's delivery is uncertain. Resolve it on the phone first." : {},
+    "The sensor refuses this watch's Bluetooth pairing. On the watch, open Settings › Bluetooth, forget the DXCM device and wait for the next reading." : {},
+    "The start took too long." : {},
+    "The therapy settings are incomplete." : {},
+    "The watch can take over pump and sensor" : {},
+    "The watch could not reach the pump." : {},
+    "The watch could not set up the CGM." : {},
+    "The watch could not set up the pump." : {},
+    "The watch did not answer. Open Trio on the watch and try again." : {},
+    "The watch did not take over the pump." : {},
+    "The watch doesn't have the pump." : {},
+    "The watch doses with these settings. Hand back to change them." : {},
+    "The watch hands the pump back as soon as it is reachable." : {},
+    "The watch has had no glucose reading for %lld minutes. Keep it near the sensor; it keeps trying." : {},
+    "The watch has the pump and loops on its own." : {},
+    "The watch hasn't looped for 20 minutes." : {},
+    "The watch is in charge of the pump" : {},
+    "The watch is not reachable. Open Trio on the watch and try again." : {},
+    "The watch is still running an earlier watch mode session." : {},
+    "The watch is still taking over the pump. Trio on the phone shows when it has." : {},
+    "The watch reached the pump too late." : {},
+    "The watch runs the loop with its own connection to the pump and the CGM while the phone is away. While it does, the phone shows glucose but doesn't dose." : {},
+    "The watch started without the phone; the phone stopped dosing." : {},
+    "The watch still has the pump. Hand back on its status page when you're ready." : {},
+    "There is no recent glucose reading." : {},
+    "This CGM can't be read by the watch yet." : {},
+    "This CGM can't be read by the watch. Watch mode supports Dexcom G7." : {},
+    "This pump can't be run by the watch yet." : {},
+    "To Sync" : {},
+    "Trio is not installed on a paired Apple Watch." : {},
+    "Two Tone" : {},
+    "Watch mode on Apple Watch" : {},
+    "Wait for the bolus to finish, or stop it, before handing back." : {},
+    "Wait for the bolus to finish." : {},
+    "Waiting for the phone to take the pump" : {},
+    "While this override runs, a watch button next to its cancel button hands the loop to the Apple Watch. Watch mode ends with the override." : {},
+    "Turn off the Weekend Profile first. The watch can't run it yet." : {},
+    "Hands back by itself once the phone is nearby." : {},
+    "The Apple Watch is looping" : {},
+    "The phone doses again once it has read the pump." : {},
+    "The phone pairs the next pod; hand back once it is nearby" : {},
+    "The pump doesn't answer. Keep the phone close to the pod and try again." : {},
+    "The watch can't deactivate this pump." : {},
+    "ISF or Carb Ratio" : {},
+    "Locked While the Watch Loops" : {},
+    "Looks for recurring patterns over a longer period. %@" : {},
+    "Loop Mode" : {},
+    "Low %@ %@ h after an unannounced meal" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Low %1$@ %2$@ h after an unannounced meal"
+          }
+        }
+      }
+    },
+    "Low %@ %@ h after bolus" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Low %1$@ %2$@ h after bolus"
+          }
+        }
+      }
+    },
+    "Low confidence" : {},
+    "Lowest %@, %lld min below range" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Lowest %1$@, %2$lld min below range"
+          }
+        }
+      }
+    },
+    "Manual bolus, or SMBs after an unannounced meal, then glucose below %@ within 4 h, with no carbs in between." : {},
+    "Max IOB %@ U" : {},
+    "Mean %@ for %@ h" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Mean %1$@ for %2$@ h"
+          }
+        }
+      }
+    },
+    "Medium confidence" : {},
+    "Needs logged carbs. %lld meals were logged in this time frame. See Unannounced Meal Rise instead." : {},
+    "No CGM readings found in this time frame, so no scenarios could be detected." : {},
+    "No scenarios found in this time frame." : {},
+    "No settings change" : {},
+    "No settings stood out." : {},
+    "No TDD history" : {},
+    "Not Detected" : {},
+    "Not used with Dynamic ISF %@." : {},
+    "Occasional" : {},
+    "Occurrences" : {},
+    "Occurrences by time of day" : {},
+    "Occurrences by time of day." : {},
+    "Only checked in Closed Loop." : {},
+    "Only some meals are logged, so carb-based scenarios have lower confidence." : {},
+    "Overnight Low" : {},
+    "Pattern" : {},
+    "Peak %@ %lld h after meal" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Peak %1$@ %2$lld h after meal"
+          }
+        }
+      }
+    },
+    "Peak %@ after %lld g carbs" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Peak %1$@ after %2$lld g carbs"
+          }
+        }
+      }
+    },
+    "Peak %@, %@ U SMB in 2 h, no manual bolus" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Peak %1$@, %2$@ U SMB in 2 h, no manual bolus"
+          }
+        }
+      }
+    },
+    "Peak %@, bolus %@ U at the start of the rise" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Peak %1$@, bolus %2$@ U at the start of the rise"
+          }
+        }
+      }
+    },
+    "Peak %@, prebolus %@ U %lld min before the rise" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Peak %1$@, prebolus %2$@ U %3$lld min before the rise"
+          }
+        }
+      }
+    },
+    "Per Week" : {},
+    "Persistent High" : {},
+    "Phone Not Reachable" : {},
+    "Pick a specific window, for example a single meal or night, to analyze individual events." : {},
+    "Pod Deactivated" : {},
+    "Post-Meal Spike" : {},
+    "Prebolus size or SMB settings" : {},
+    "Prebolus, then SMB and UAM limits" : {},
+    "Prototype" : {},
+    "Pump and records differ. Tap for details." : {},
+    "Pump on Apple Watch" : {},
+    "Ratio %@" : {},
+    "Reducing insulin some time before the activity, for example with a temp target, usually helps more than changing your profile." : {},
+    "Rise of %@ before waking" : {},
+    "Rise of more than %@ between 03:00 and 08:00 with no low that night. The window ends at the first carbs, bolus or unannounced meal." : {},
+    "Rise of more than %@ within 30 min with no carbs logged, then above %@ within 2 h. A manual bolus up to 1 h before counts as a prebolus." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Rise of more than %1$@ within 30 min with no carbs logged, then above %2$@ within 2 h. A manual bolus up to 1 h before counts as a prebolus."
+          }
+        }
+      }
+    },
+    "Rule %@" : {},
+    "Scenarios" : {},
+    "Scenarios Found" : {},
+    "Settings Checks" : {},
+    "Settings checks use your current settings, and scenarios are detected in your stored glucose, carb and insulin data. The advice is general wording per scenario, not medical advice; always talk to your care team before changing settings." : {},
+    "Allow Start Without iPhone" : {},
+    "Watch Mode" : {},
+    "Let the watch start watch mode while the iPhone is unavailable" : {},
+    "For when you leave without starting watch mode. While this is on, the phone keeps a copy of your settings, carbs and doses on the watch, renewed at least every 30 minutes. With the iPhone out of reach, and that copy younger than your insulin's action time, the watch offers Start Without Phone on its watch mode page; it never starts by itself. The watch first books insulin the pod delivered that the copy doesn't know of, and the phone stops dosing as soon as it hears from the watch. When this is off, the phone sends no copy and the watch hides the button." : {},
+    "Showing the %lld most recent of %lld events." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Showing the %1$lld most recent of %2$lld events."
+          }
+        }
+      }
+    },
+    "%@ can't be handed to the watch. Watch mode supports Omnipod DASH." : {},
+    "%lld entries on the way to the phone" : {},
+    "A bolus is running. Hand back once it is done, or stop it with the treatment button." : {},
+    "Acknowledge" : {},
+    "Ascend" : {},
+    "Away" : {},
+    "Bolus started." : {},
+    "Cancel the manual temp basal first." : {},
+    "Carbs logged on the watch." : {},
+    "Cascade" : {},
+    "Checking what the watch delivered before the phone doses again." : {},
+    "Closest scale first. Each scale shows its code on its display when switched on." : {},
+    "Doorbell" : {},
+    "Emergency Stop" : {},
+    "End Watch Mode" : {},
+    "End watch mode?" : {},
+    "Enter carbs and boluses on the watch. They come back to the phone with the watch's history." : {},
+    "Flutter" : {},
+    "Forget Scale" : {},
+    "Glucose data is stale: the most recent reading is more than 12 minutes old." : {},
+    "Hand Back" : {},
+    "Hand the pump back to the phone?" : {},
+    "Handing back…" : {},
+    "Handing Back…" : {},
+    "Hands the pump and the CGM to the watch, which loops on its own until the pump is handed back. Trio must be open on the watch." : {},
+    "SMB and UAM limits, or announcing meals" : {},
+    "Sorted by how often they occur. Tap a scenario to see the advice." : {},
+    "Start from the phone's copy of %lld min ago? Only if the phone is off or out of reach; it stops dosing once it hears from the watch." : {},
+    "Starts around %@ on %lld%% of nights" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Starts around %1$@ on %2$lld%% of nights"
+          }
+        }
+      }
+    },
+    "Keep this on if you log injections given with a pen or syringe." : {},
+    "Show External Insulin" : {},
+    "Show Meal Note" : {},
+    "Show Meal Time" : {},
+    "Show the External Insulin option in the bolus calculator." : {},
+    "Show the note field for meal entries in the bolus calculator." : {},
+    "Show the time row for meal entries in the bolus calculator." : {},
+    "Shows the External Insulin option in the bolus calculator for logging insulin given outside the pump, for example with a pen or syringe." : {},
+    "Shows the note field in the bolus calculator so a short note can be added to a meal entry." : {},
+    "Shows the time row in the bolus calculator so a meal can be logged at an earlier or later time." : {},
+    "Temp target before activity" : {},
+    "The CGM has no active sensor." : {},
+    "The end of the time frame must be after its start." : {},
+    "The pump delivered %@ U that no record explains. It is counted as a bolus." : {},
+    "The records show %@ U more insulin than the pump delivered. Insulin on board may be overstated." : {},
+    "This only applies when there was no late bolus or treated low before the drop. Otherwise the evening insulin is the more likely cause." : {},
+    "This pattern often indicates an absorption problem with the infusion site. If the site is fine, it can point to an ISF that is too weak." : {},
+    "This pattern usually indicates that basal during the night is too high, starting some time before the drop." : {},
+    "This pattern usually indicates that basal in the early morning is too low, starting some time before the rise." : {},
+    "This pattern usually indicates that fat and protein from larger meals are not covered by the meal bolus." : {},
+    "This pattern usually indicates that SMBs alone cannot keep up with these meals, either because the SMB and UAM limits are tight or because insulin only starts once glucose is already rising." : {},
+    "This pattern usually indicates that the carb ratio for this meal is too weak, or that the bolus is given too close to the meal." : {},
+    "This pattern usually indicates that the manual prebolus is too small or given too late for these meals, or that the SMB and UAM limits keep Trio from covering the rest of the rise." : {},
+    "This pattern usually indicates that there is too much insulin on board when the activity starts." : {},
+    "This pattern usually indicates that too much insulin is given for meals that are not announced: a manual prebolus that is too large, or SMBs that keep going after the meal is covered." : {},
+    "This pattern usually indicates that too much insulin is given for the situation: a too-strong ISF if the lows follow corrections, a too-strong carb ratio if they follow meals." : {},
+    "Time Frame" : {},
+    "Unannounced Meal Rise" : {},
+    "Use this when the watch can't hand the pump back, for example when it is lost or out of battery. The phone first reaches for the pod; if it can't, nothing changes and the watch keeps running. Otherwise it takes the pump without waiting for the watch, and counts insulin it has no record of until the watch's history arrives." : {},
+    "Usually better to wait" : {},
+    "Usually points to a decrease" : {},
+    "Usually points to an increase" : {},
+    "Very Frequent" : {},
+    "What This Usually Means" : {},
+    "When turned off, every bolus entered in the bolus calculator is delivered by the pump." : {},
+    "When turned off, meals are always logged at the time the bolus calculator was opened." : {},
+    "Whether carbs were still on board when the low happened helps tell the two apart." : {},
+    "Worth considering a change" : {},
+    "Worth reviewing" : {}
   },
   "version" : "1.1"
 }

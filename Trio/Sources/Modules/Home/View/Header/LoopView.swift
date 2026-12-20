@@ -5,6 +5,7 @@ import UIKit
 
 struct LoopView: View {
     @Environment(\.colorScheme) var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     fileprivate enum Config {
         static let lag: TimeInterval = 30
@@ -20,6 +21,17 @@ struct LoopView: View {
     let hasDeviceIssue: Bool
 
     let determination: [OrefDetermination]
+    /// c336: the watch has the pump: the time is the watch's newest loop the phone knows of, and an old one means the
+    /// phone hasn't heard, not that nothing loops: grey with the watch's sign, never red.
+    var watchMode: Bool = false
+
+    /// `isLooping`, but never shown for less than 2 seconds: a loop can
+    /// finish in well under a second, and a pill that flickers on and off reads as a glitch
+    /// rather than as work. A loop that runs longer than that ends the spin when it ends.
+    /// Only meaningful in the `showsCaption` (closed loop) case below -- the capsule spinner
+    /// is a capsule-shaped border, and only that case renders a capsule at all.
+    @State private var showLooping: Bool = false
+    @State private var spinStart: Date? = nil
 
     /// Fraction of the ring removed at *each* of the two horizontal gaps (3 and 9 o'clock),
     /// leaving a top and a bottom arc. Anything short of full automation reads as an open ring;
@@ -89,9 +101,35 @@ struct LoopView: View {
 
     @ViewBuilder var body: some View {
         if showsCaption {
+            // Closed loop is the only case with a capsule caption, so it's the only case that
+            // wears the capsule spinner border -- it fades between a spinning and a solid
+            // capsule as `showLooping` flips, taking over what the plain `.overlay` used to
+            // draw on its own before the spinner was added.
             loopStatus
                 .padding(.vertical, 5)
                 .padding(.horizontal, 10)
+                .capsuleSpinner(isActive: showLooping, color: color)
+                .task(id: isLooping) {
+                    if isLooping {
+                        spinStart = Date()
+                        showLooping = true
+                    } else {
+                        // nothing was spinning (first run, or a stop that already elapsed)
+                        guard let spinStart else {
+                            showLooping = false
+                            return
+                        }
+
+                        let remaining = 2 - Date().timeIntervalSince(spinStart)
+                        if remaining > 0 {
+                            try? await Task.sleep(for: .seconds(remaining))
+                            guard !Task.isCancelled else { return }
+                        }
+
+                        showLooping = false
+                        self.spinStart = nil
+                    }
+                }
                 .overlay(
                     Capsule()
                         .stroke(color.opacity(0.4), lineWidth: 2)
@@ -99,7 +137,7 @@ struct LoopView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(loopAccessibilityLabel))
         } else {
-            // open loop, LGS and basal testing carry no caption; no capsule
+            // open loop, LGS and basal testing carry no caption; no capsule, so no spinner either
             loopStatus
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(loopAccessibilityLabel))
@@ -115,6 +153,10 @@ struct LoopView: View {
         } else if dosingMode.automation == .off {
             // checked before the determination, which never carries a timestamp in open loop
             status = String(localized: "not dosing", comment: "Accessibility: loop status")
+        } else if watchMode {
+            status = timerDate.timeIntervalSince(lastLoopDate) - Config.lag > 10.minutes.timeInterval
+                ? String(localized: "watch mode, no recent news of the watch's loops", comment: "Accessibility: loop status")
+                : String(localized: "watch mode, the watch loops", comment: "Accessibility: loop status")
         } else if determination.first?.timestamp == nil {
             status = String(localized: "not looping", comment: "Accessibility: loop status")
         } else {
@@ -187,6 +229,8 @@ struct LoopView: View {
                     Text("looping")
                 } else if manualTempBasal {
                     Text("Manual")
+                } else if watchMode {
+                    Label(timeString, systemImage: "applewatch").labelStyle(.titleAndIcon)
                 } else if determination.first?.deliverAt != nil {
                     Text(timeString)
                 } else {
@@ -203,28 +247,15 @@ struct LoopView: View {
     }
 
     private var color: Color {
-        Self.ringColor(
+        if watchMode, timerDate.timeIntervalSince(lastLoopDate) - Config.lag > 10.minutes.timeInterval {
+            return .secondary
+        }
+        return Self.ringColor(
             automation: dosingMode.automation,
             manualTempBasal: manualTempBasal,
             hasDeviceIssue: hasDeviceIssue,
             hasEnactedDetermination: determination.first?.timestamp != nil,
             secondsSinceLastLoop: timerDate.timeIntervalSince(lastLoopDate)
         )
-    }
-}
-
-extension View {
-    func animateForever(
-        using animation: Animation = Animation.easeInOut(duration: 1),
-        autoreverses: Bool = false,
-        _ action: @escaping () -> Void
-    ) -> some View {
-        let repeated = animation.repeatForever(autoreverses: autoreverses)
-
-        return onAppear {
-            withAnimation(repeated) {
-                action()
-            }
-        }
     }
 }

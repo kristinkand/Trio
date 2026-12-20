@@ -9,7 +9,7 @@ struct LiveActivityCOBLabelView: View {
     var body: some View {
         VStack(spacing: 2) {
             HStack {
-                Text("\(additionalState.cob)" as String)
+                Text(context.state.hidesLoopValues ? "--" : "\(additionalState.cob)" as String)
                     .fontWeight(.bold)
                     .font(.title3)
                     .foregroundStyle(context.isStale ? .secondary : .primary)

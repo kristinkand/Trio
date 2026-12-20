@@ -10,19 +10,27 @@ extension WatchState {
         guard refuseIfExpired(at: now) == false else { return }
 
         let carbs = carbsAmount
+        let fat = fatAmount
+        let protein = proteinAmount
+        // the meal-time reminder set on the bolus page goes with the bolus, for its meal's carbs
+        let remindAfter = carbs > 0 && mealTimeReminderEnabled ? mealTimeReminderMinutes : 0
         clearEntry()
+        pendingBolusCarbs = carbs
         if carbs > 0 {
-            sendCarbsRequest(carbs, now)
+            sendCarbsRequest(carbs, now, fat: fat, protein: protein, acknowledge: false)
         }
-        sendBolusRequest(Decimal(amount))
+        sendBolusRequest(Decimal(amount), remindAfter: remindAfter, carbs: carbs)
     }
 
     /// Sends a carbs-only entry ("Log Carbs"). Refuses an entry older than `entryLifetime` and clears it instead.
-    func sendCarbsEntry(_ amount: Int, at now: Date = Date()) {
+    /// - Parameter remindAfter: carbs without insulin and a meal-time reminder: a timer from now; 0 none.
+    func sendCarbsEntry(_ amount: Int, remindAfter minutes: Int = 0, at now: Date = Date()) {
         guard refuseIfExpired(at: now) == false else { return }
 
+        let fat = fatAmount
+        let protein = proteinAmount
         clearEntry()
-        sendCarbsRequest(amount, now)
+        sendCarbsRequest(amount, now, fat: fat, protein: protein, remindAfter: minutes)
     }
 
     private func refuseIfExpired(at now: Date) -> Bool {
@@ -36,8 +44,15 @@ extension WatchState {
     /// Sends a bolus insulin request to the paired iPhone
     /// - Parameters:
     ///   - amount: The insulin amount to be delivered
+    ///   - remindAfter: a meal-time reminder this many minutes after the bolus has been delivered; 0 none.
+    ///   - carbs: the meal's carbs, for the reminder.
     ///   - pendingOverride: The phone's request to confirm past failed safety checks, if the user just confirmed it
-    func sendBolusRequest(_ amount: Decimal, confirming pendingOverride: PendingBolusOverride? = nil) {
+    func sendBolusRequest(
+        _ amount: Decimal,
+        remindAfter minutes: Int = 0,
+        carbs: Int = 0,
+        confirming pendingOverride: PendingBolusOverride? = nil
+    ) {
         pendingBolusOverride = nil
         guard isAllowedByUsageMode(\.allowsTreatments, .bolus, action: "Bolus") else { return }
 
@@ -46,7 +61,27 @@ extension WatchState {
             handleRequestNotSent(Self.invalidBolusAmountMessage)
             return
         }
-
+        if UntetheredWatchManager.shared.isActive {
+            // the watch doses itself and answers when the pod has; no phone to wait for
+            showCommsAnimation = true
+            UntetheredWatchManager.shared.bolus(
+                amount,
+                confirming: pendingOverride,
+                needsConfirmation: { question in
+                    DispatchQueue.main.async {
+                        // the crown asks again, as for the phone's answer `.bolusNeedsOverride`
+                        self.showCommsAnimation = false
+                        self.pendingBolusOverride = question
+                    }
+                }
+            ) { success, message in
+                DispatchQueue.main.async {
+                    if success, minutes > 0 { UntetheredWatchManager.shared.remindToEat(after: minutes, bolus: amount) }
+                    self.handleAcknowledgment(success: success, message: message)
+                }
+            }
+            return
+        }
         guard let session = reachableSession(.bolus, notSentLog: "Bolus request not sent, phone unreachable") else { return }
 
         var message: [String: Any] = [
@@ -63,6 +98,11 @@ extension WatchState {
             WatchLogger.shared.info(.bolus, "Bolus of \(amount) U requested")
         }
 
+        if minutes > 0 {
+            message[WatchMessageKeys.mealTimeReminderMinutes] = minutes
+            message[WatchMessageKeys.mealTimeReminderCarbs] = carbs
+        }
+
         send(message, on: session, .bolus, failureLog: "Sending bolus request failed")
     }
 
@@ -70,22 +110,61 @@ extension WatchState {
     /// - Parameters:
     ///   - amount: The amount of carbs in grams
     ///   - date: The timestamp for the carb entry (defaults to current time)
-    func sendCarbsRequest(_ amount: Int, _ date: Date = Date()) {
+    ///   - fat, protein: the entry's, taken before it is cleared; nil reads them from the state
+    /// - Parameter acknowledge: false when a bolus follows at once; untethered, its answer is the only one, as the
+    ///   phone's combo answers once.
+    /// - Parameter remindAfter: carbs without insulin and a meal-time reminder: a timer from now; 0 none.
+    func sendCarbsRequest(
+        _ amount: Int,
+        _ date: Date = Date(),
+        fat: Int? = nil,
+        protein: Int? = nil,
+        acknowledge: Bool = true,
+        remindAfter minutes: Int = 0
+    ) {
         guard isAllowedByUsageMode(\.allowsTreatments, .treatments, action: "Carbs") else { return }
-        guard let session = reachableSession(.treatments, notSentLog: "Carbs request not sent, phone unreachable") else { return }
+        if UntetheredWatchManager.shared.isActive {
+            UntetheredWatchManager.shared.addCarbs(amount, fat: fat ?? fatAmount, protein: protein ?? proteinAmount, at: date)
+            if minutes > 0 { UntetheredWatchManager.shared.remindToEat(after: minutes, bolus: 0) }
+            if acknowledge { handleAcknowledgment(success: true, message: String(localized: "Carbs logged on the watch.")) }
+            return
+        }
+        guard let session = session, session.isReachable else {
+            WatchLogger.shared.warning(.treatments, "Carbs request not sent, phone unreachable")
+            // with a bolus following, its own answer says so
+            if acknowledge { handleRequestNotSent(Self.phoneUnreachableMessage) }
+            return
+        }
 
         WatchLogger.shared.info(.treatments, "Carbs of \(amount) g requested for \(date)")
 
-        let message: [String: Any] = [
+        var message: [String: Any] = [
             WatchMessageKeys.carbs: amount,
             WatchMessageKeys.date: date.timeIntervalSince1970
         ]
+        if minutes > 0 {
+            message[WatchMessageKeys.mealTimeReminderMinutes] = minutes
+            message[WatchMessageKeys.mealTimeReminderCarbs] = amount
+        }
+
+        guard acknowledge else {
+            // the bolus that follows waits for the phone's one answer
+            session.sendMessage(message, replyHandler: nil) { error in
+                WatchLogger.shared.error(.treatments, "Sending carbs request failed", error: error)
+            }
+            return
+        }
         send(message, on: session, .treatments, failureLog: "Sending carbs request failed")
     }
 
     /// Sends a request to cancel the current override preset to the paired iPhone
     func sendCancelOverrideRequest() {
         guard isAllowedByUsageMode(\.allowsAdjustments, .treatments, action: "Override cancel") else { return }
+        if UntetheredWatchManager.shared.isActive {
+            UntetheredWatchManager.shared.endOverride()
+            handleAcknowledgment(success: true, message: String(localized: "Override stopped."))
+            return
+        }
         guard let session = reachableSession(.treatments, notSentLog: "Override cancel not sent, phone unreachable")
         else { return }
 
@@ -98,6 +177,11 @@ extension WatchState {
     /// - Parameter presetName: The name of the override preset to activate
     func sendActivateOverrideRequest(presetName: String) {
         guard isAllowedByUsageMode(\.allowsAdjustments, .treatments, action: "Override") else { return }
+        if UntetheredWatchManager.shared.isActive {
+            UntetheredWatchManager.shared.activateOverride(named: presetName)
+            handleAcknowledgment(success: true, message: String(localized: "Override started."))
+            return
+        }
         guard let session = reachableSession(.treatments, notSentLog: "Override request not sent, phone unreachable")
         else { return }
 
@@ -111,9 +195,30 @@ extension WatchState {
         )
     }
 
+    /// Starts (until stopped) or stops the profile: on the watch while it has the pump, otherwise on the phone.
+    func sendProfileRequest(start: Bool) {
+        guard isAllowedByUsageMode(\.allowsAdjustments, .treatments, action: "Profile change") else { return }
+        if UntetheredWatchManager.shared.isActive {
+            let result = UntetheredWatchManager.shared.changeProfileFromWatch(start: start)
+            handleAcknowledgment(success: result.done, message: result.message)
+            return
+        }
+        guard let session = reachableSession(.treatments, notSentLog: "Profile request not sent, phone unreachable")
+        else { return }
+
+        WatchLogger.shared.info(.treatments, "Profile \(start ? "start" : "stop") requested")
+
+        send([WatchMessageKeys.profileActive: start], on: session, .treatments, failureLog: "Sending profile request failed")
+    }
+
     /// Sends a request to cancel the current temporary target to the paired iPhone
     func sendCancelTempTargetRequest() {
         guard isAllowedByUsageMode(\.allowsAdjustments, .treatments, action: "Temp target cancel") else { return }
+        if UntetheredWatchManager.shared.isActive {
+            UntetheredWatchManager.shared.endTempTarget()
+            handleAcknowledgment(success: true, message: String(localized: "Temp target stopped."))
+            return
+        }
         guard let session = reachableSession(.treatments, notSentLog: "Temp target cancel not sent, phone unreachable")
         else { return }
 
@@ -131,6 +236,11 @@ extension WatchState {
     /// - Parameter presetName: The name of the temporary target preset to activate
     func sendActivateTempTargetRequest(presetName: String) {
         guard isAllowedByUsageMode(\.allowsAdjustments, .treatments, action: "Temp target") else { return }
+        if UntetheredWatchManager.shared.isActive {
+            UntetheredWatchManager.shared.activateTempTarget(named: presetName)
+            handleAcknowledgment(success: true, message: String(localized: "Temp target started."))
+            return
+        }
         guard let session = reachableSession(.treatments, notSentLog: "Temp target request not sent, phone unreachable")
         else { return }
 
@@ -186,13 +296,29 @@ extension WatchState {
     }
 
     /// Sends a request to calculate a bolus recommendation based on the current carbs amount
-    func requestBolusRecommendation() {
+    func requestBolusRecommendation(reducedBolus: Bool = false, superBolus: Bool = false) {
+        if UntetheredWatchManager.shared.isActive {
+            showBolusCalculationProgress = true
+            let carbs = carbsAmount
+            Task { @MainActor in
+                self.recommendedBolus = await UntetheredWatchManager.shared.recommendBolus(
+                    carbs: carbs,
+                    useReducedBolus: reducedBolus,
+                    useSuperBolus: superBolus
+                )
+                self.showBolusCalculationProgress = false
+            }
+            return
+        }
         guard let session = session, session.isReachable else {
             WatchLogger.shared.warning(.bolus, "Bolus recommendation not requested, phone unreachable")
             return
         }
 
-        WatchLogger.shared.debug(.bolus, "Bolus recommendation requested for \(carbsAmount) g carbs")
+        WatchLogger.shared.debug(
+            .bolus,
+            "Bolus recommendation requested for \(carbsAmount) g carbs\(reducedBolus ? ", reduced" : "")\(superBolus ? ", super" : "")"
+        )
 
         // Show a progress indicator until the phone replies. This keeps the user from
         // tapping the (0 U) "Log Carbs" button before the recommendation has landed.
@@ -211,7 +337,9 @@ extension WatchState {
 
         let message: [String: Any] = [
             WatchMessageKeys.requestBolusRecommendation: true,
-            WatchMessageKeys.carbs: carbsAmount
+            WatchMessageKeys.carbs: carbsAmount,
+            WatchMessageKeys.useReducedBolus: reducedBolus,
+            WatchMessageKeys.useSuperBolus: superBolus
         ]
 
         session.sendMessage(message, replyHandler: nil) { error in

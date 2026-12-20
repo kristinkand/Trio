@@ -477,6 +477,42 @@ import Testing
         #expect(result.insulinCalculated == 0, "Loop is stale; insulin calculated set to 0 U for safety!")
     }
 
+    @Test("c330: second helping from oref's prediction counts the first meal once") func testOrefPredictionSecondHelping() {
+        // 40 g still on board from the first helping, BG rising after it, its insulin partly on board;
+        // oref expects to end at 130. Second helping: 20 g.
+        let input = CalculationInput(
+            carbs: 20, currentBG: 160, deltaBG: 15, target: 100, isf: 50, carbRatio: 10, iob: 3, cob: 40,
+            useFattyMealCorrectionFactor: false, fattyMealFactor: 0.7, useSuperBolus: false, sweetMealFactor: 1,
+            basal: 1, fraction: 1, maxBolus: 10, maxIOB: 10, maxCOB: 120, minPredBG: 90, lastLoopDate: Date(),
+            eventualBG: 130, orefCob: 40, useOrefPrediction: true
+        )
+        let result = BolusCalculator.calculate(input) { $0 }
+        // calculator: 60/50 + 15/50 + 60/10 − 3 = 1.2 + 0.3 + 6 − 3 = 4.5 U
+        #expect(result.classicWholeCalc == 4.5)
+        // oref: (130 − 100)/50 + 20/10 = 0.6 + 2 = 2.6 U
+        #expect(result.orefWholeCalc == 2.6)
+        #expect(result.usedOrefPrediction)
+        #expect(result.insulinCalculated == 2.6)
+
+        var off = input
+        off.useOrefPrediction = false
+        let classic = BolusCalculator.calculate(off) { $0 }
+        #expect(classic.insulinCalculated == 4.5)
+        #expect(classic.orefInsulinCalculated == 2.6)
+
+        // a backdated first entry oref hasn't seen yet: its simulated COB beyond oref's counts as new carbs
+        var backdated = input
+        backdated.orefCob = 10
+        #expect(BolusCalculator.calculate(backdated) { $0 }.orefNewCarbsInsulin == 5)
+
+        // no eventual BG: the calculator's own way
+        var none = input
+        none.eventualBG = 0
+        let fallback = BolusCalculator.calculate(none) { $0 }
+        #expect(!fallback.usedOrefPrediction)
+        #expect(fallback.insulinCalculated == 4.5)
+    }
+
     @Test("Calculate insulin with zero carbs") func testZeroCarbsCalculation() async throws {
         // Given
         let carbs: Decimal = 0

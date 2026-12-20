@@ -5,8 +5,12 @@ extension UserInterfaceSettings {
         @Published var low: Decimal = 70
         @Published var high: Decimal = 180
         @Published var xGridLines = false
+        @Published var simpleHomeScreen = true
         @Published var yGridLines: Bool = false
         @Published var rulerMarks: Bool = true
+        @Published var showPreviousDayGlucose: Bool = false
+        @Published var showTrendAnimation: Bool = true
+        @Published var christmasLook: Bool = true
         @Published var bolusDisplayThreshold: BolusDisplayThreshold = .allUnits
         @Published var forecastDisplayType: ForecastDisplayType = .cone
         @Published var showCarbsRequiredBadge: Bool = true
@@ -26,8 +30,12 @@ extension UserInterfaceSettings {
             self.units = units
 
             subscribeSetting(\.xGridLines, on: $xGridLines) { xGridLines = $0 }
+            subscribeSetting(\.simpleHomeScreen, on: $simpleHomeScreen) { simpleHomeScreen = $0 }
             subscribeSetting(\.yGridLines, on: $yGridLines) { yGridLines = $0 }
             subscribeSetting(\.rulerMarks, on: $rulerMarks) { rulerMarks = $0 }
+            subscribeSetting(\.showPreviousDayGlucose, on: $showPreviousDayGlucose) { showPreviousDayGlucose = $0 }
+            subscribeSetting(\.showTrendAnimation, on: $showTrendAnimation) { showTrendAnimation = $0 }
+            subscribeSetting(\.christmasLook, on: $christmasLook) { christmasLook = $0 }
             subscribeSetting(\.bolusDisplayThreshold, on: $bolusDisplayThreshold) { bolusDisplayThreshold = $0 }
 
             subscribeSetting(\.forecastDisplayType, on: $forecastDisplayType) { forecastDisplayType = $0 }

@@ -21,6 +21,18 @@ struct CurrentGlucoseView: View {
     var cgmSensorExpiresAt: Date?
     /// Wall-clock end of the warmup window. Drives the warmup countdown tag.
     var cgmWarmupEndsAt: Date?
+    /// Christmas look: the bubble is a tree in the glucose's color (the trend arrow stays).
+    var christmas: Bool = false
+
+    /// A reading the sensor marks unreliable, shown greyed with a warning when it's newer than the last reliable one.
+    @ObservedObject var unsureStore = UnsureGlucoseStore.shared
+    /// One line of the sensor tag's callout text.
+    private static let tagLineHeight: CGFloat = 20
+
+    private var unsureReading: UnsureGlucose? {
+        _ = timerDate
+        return unsureStore.current(after: glucose.last?.date)
+    }
 
     @State private var rotationDegrees: Double = 0.0
     @State private var angularGradient = AngularGradient(colors: [
@@ -86,7 +98,7 @@ struct CurrentGlucoseView: View {
     @ViewBuilder private func bobbleAndTag(triangleColor: Color) -> some View {
         ZStack {
             Circle()
-                .fill(triangleColor)
+                .fill(christmas ? treeColor : triangleColor)
                 .frame(width: 124, height: 124)
                 .blur(radius: 24)
                 .opacity(colorScheme == .dark ? 0.32 : 0.20)
@@ -98,19 +110,40 @@ struct CurrentGlucoseView: View {
                 )
             }
 
-            TrendShape(gradient: angularGradient, color: triangleColor, showArrow: true, cutouts: trendCutouts)
+            if christmas {
+                ChristmasTreeView(color: treeColor)
+                if unsureReading == nil {
+                    TriangleShape(color: triangleColor, cutouts: trendCutouts)
+                        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.75 : 0.33), radius: 3)
+                        .rotationEffect(.degrees(rotationDegrees))
+                }
+            } else {
+                TrendShape(
+                    gradient: angularGradient,
+                    color: triangleColor,
+                    showArrow: unsureReading == nil,
+                    cutouts: trendCutouts
+                )
                 .rotationEffect(.degrees(rotationDegrees))
+            }
 
             VStack(alignment: .center) {
                 bobbleContent()
             }
+            // on the tree the value is white, the tree carries the color
+            .foregroundStyle(christmas ? Color.white : Color.primary)
+            .shadow(color: christmas ? Color.black.opacity(0.6) : .clear, radius: christmas ? 2 : 0)
+            .offset(y: christmas ? 8 : 0)
         }
         .overlay(alignment: .bottom) {
             // Overlay (not VStack) so the tag doesn't push siblings down;
             // hidden when the trend arrow rotates toward 6 o'clock.
-            if let tag = tagLabel, !trendIsDownward {
+            // with an unreliable reading the trend arrow is hidden, so the tag can't collide with it
+            if let tag = tagLabel, !trendIsDownward || unsureReading != nil {
                 SensorStatusTagView(text: tag.text, theme: tag.theme, iconSystemName: tag.icon)
-                    .offset(y: 14)
+                    // the unreliable reading's tag has two lines and grew up into the bubble, hard to read (first
+                    // tester, 11 November): one line further down
+                    .offset(y: unsureReading != nil ? 14 + Self.tagLineHeight : 14)
                     .zIndex(1)
             }
         }
@@ -194,6 +227,12 @@ struct CurrentGlucoseView: View {
     /// One combined VoiceOver description for the bobble, e.g.
     /// "Glucose 79 mg/dL, in range, falling, delta -2, 1 minute ago".
     private var bobbleAccessibilityLabel: String {
+        if let unsure = unsureReading {
+            return String(localized: "Glucose", comment: "Accessibility: glucose label") +
+                " \(Decimal(unsure.mgdl).formatted(for: units)) \(units.rawValue), " +
+                String(localized: "not reliable: the sensor reports an issue", comment: "Accessibility: unreliable sensor reading") +
+                ", " + unsure.date.formattedSpokenTimeAgo()
+        }
         guard let glucoseValue = glucose.last?.glucose, let date = glucose.last?.date, isReadingFresh else {
             return String(localized: "Glucose unavailable", comment: "Accessibility: no fresh glucose")
         }
@@ -216,12 +255,30 @@ struct CurrentGlucoseView: View {
     }
 
     @ViewBuilder private func bobbleContent() -> some View {
+        if let unsure = unsureReading {
+            // value and warning sign in the one color; "Sensor issue: not reliable" is the tag under the bobble,
+            // as it didn't fit inside
+            Text(Decimal(unsure.mgdl).formatted(for: units))
+                .font(.system(size: 40, weight: .bold, design: .rounded))
+                .foregroundStyle(.orange)
+            HStack(spacing: 4) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                Text(unsure.date.formattedTimeAgo())
+            }
+            .font(.callout).fontWeight(.bold)
+            .foregroundStyle(.orange)
+        } else {
+            reliableBobbleContent()
+        }
+    }
+
+    @ViewBuilder private func reliableBobbleContent() -> some View {
         HStack {
             if let glucoseValue = glucose.last?.glucose, isReadingFresh {
                 let displayGlucose = Decimal(glucoseValue).formatted(for: units)
                 Text(glucoseValue == 400 ? "HIGH" : displayGlucose)
-                    .font(.system(size: 40, weight: .bold, design: .rounded))
-                    .foregroundStyle(glucoseColor(for: glucoseValue))
+                    .font(.system(size: christmas ? 34 : 40, weight: .bold, design: .rounded))
+                    .foregroundStyle(christmas ? Color.white : glucoseColor(for: glucoseValue))
             } else {
                 Text("– –")
                     .font(.system(size: 40, weight: .bold, design: .rounded))
@@ -234,8 +291,10 @@ struct CurrentGlucoseView: View {
                     Text(date.formattedTimeAgo())
                     Text(delta)
                 }
-                .font(.callout).fontWeight(.bold)
-                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.9) : Color.secondary)
+                .font(christmas ? .caption : .callout).fontWeight(.bold)
+                .foregroundStyle(
+                    christmas ? Color.white : (colorScheme == .dark ? Color.white.opacity(0.9) : Color.secondary)
+                )
             }
             .frame(alignment: .top)
         }
@@ -270,6 +329,7 @@ struct CurrentGlucoseView: View {
     /// countdown carry useful info, so the bobble stays.
     private var stalenessState: (imageName: String, label: String, color: Color)? {
         guard !isReadingFresh,
+              unsureReading == nil,
               !isInWarmup,
               let status = cgmStatus,
               !status.imageName.isEmpty
@@ -322,6 +382,15 @@ struct CurrentGlucoseView: View {
     /// (no countdown — duration is sensor-driven); outside warmup/stabilizing
     /// the tag is gated to the same 48h window as the arc.
     private var tagLabel: (text: String, spoken: String, theme: SensorStatusTagTheme, icon: String?)? {
+        if unsureReading != nil {
+            // two lines: on one it was cut to "Sensor issue: not …" (first tester, 6 November)
+            return (
+                String(localized: "Sensor issue:\nnot reliable"),
+                String(localized: "Sensor issue: not reliable"),
+                .orange,
+                nil
+            )
+        }
         if isInWarmup {
             if let endsAt = cgmWarmupEndsAt {
                 let remaining = Duration.seconds(endsAt.timeIntervalSinceNow)
@@ -372,6 +441,26 @@ struct CurrentGlucoseView: View {
         case .warning: return .orange
         case .normal: return .secondary
         }
+    }
+
+    /// The tree's color: green in range, the glucose color scheme's low and high colors outside it, grey without a
+    /// fresh reading.
+    private var treeColor: Color {
+        guard let glucoseValue = glucose.last?.glucose, isReadingFresh, unsureReading == nil else {
+            return Color.gray
+        }
+        let value = Decimal(glucoseValue)
+        guard value <= lowGlucose || value >= highGlucose else {
+            return Color(red: 0.13, green: 0.55, blue: 0.27)
+        }
+        let isDynamicColorScheme = glucoseColorScheme == .dynamicColor
+        return Trio.getDynamicGlucoseColor(
+            glucoseValue: value,
+            highGlucoseColorValue: isDynamicColorScheme ? Decimal(220) : highGlucose,
+            lowGlucoseColorValue: isDynamicColorScheme ? Decimal(55) : lowGlucose,
+            targetGlucose: currentGlucoseTarget,
+            glucoseColorScheme: glucoseColorScheme
+        )
     }
 
     private func glucoseColor(for glucoseValue: Int16) -> Color {
@@ -478,5 +567,163 @@ struct CutArrow: Shape {
             hole(tip: 25 / 35, base: 29.5 / 35, halfWidth: 5.5 / 35)
         }
         return path
+    }
+}
+
+// MARK: - Christmas look
+
+/// Whether the Christmas look is in season: 1 December to 6 January.
+enum ChristmasSeason {
+    static func isNow(_ date: Date = Date()) -> Bool {
+        let parts = Calendar.current.dateComponents([.month, .day], from: date)
+        return parts.month == 12 || (parts.month == 1 && (parts.day ?? 99) <= 6)
+    }
+}
+
+/// Three tiers, a trunk, a star and twinkling lights, in the glucose's color. Decorative only.
+struct ChristmasTreeView: View {
+    let color: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+
+    private static let lights: [(x: CGFloat, y: CGFloat, color: Color)] = [
+        (0.50, 0.28, .red), (0.40, 0.40, .yellow), (0.62, 0.43, .blue),
+        (0.30, 0.60, .yellow), (0.52, 0.63, .red), (0.72, 0.66, .yellow),
+        (0.22, 0.84, .blue), (0.42, 0.86, .yellow), (0.62, 0.85, .red), (0.80, 0.83, .blue)
+    ]
+
+    var body: some View {
+        ZStack {
+            // trunk
+            RoundedRectangle(cornerRadius: 2)
+                .fill(Color(red: 0.45, green: 0.28, blue: 0.15))
+                .frame(width: 18, height: 16)
+                .offset(y: 62)
+            ChristmasTreeShape()
+                .fill(
+                    LinearGradient(
+                        colors: [color.opacity(0.85), color],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .overlay(ChristmasTreeShape().stroke(Color.black.opacity(colorScheme == .dark ? 0.4 : 0.2), lineWidth: 1))
+                .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.6 : 0.25), radius: 4)
+                .frame(width: 124, height: 118)
+                .offset(y: 2)
+                .overlay {
+                    if reduceMotion {
+                        lightsLayer(phase: 0)
+                    } else {
+                        TimelineView(.periodic(from: .now, by: 0.7)) { context in
+                            lightsLayer(phase: Int(context.date.timeIntervalSinceReferenceDate / 0.7))
+                        }
+                    }
+                }
+            Image(systemName: "star.fill")
+                .font(.system(size: 18))
+                .foregroundStyle(Color.yellow)
+                .shadow(color: Color.yellow.opacity(0.8), radius: 4)
+                .offset(y: -62)
+        }
+        .frame(width: 130, height: 140)
+        .accessibilityHidden(true)
+    }
+
+    private func lightsLayer(phase: Int) -> some View {
+        GeometryReader { geo in
+            ForEach(Self.lights.indices, id: \.self) { i in
+                let light = Self.lights[i]
+                let on = reduceMotion || (i + phase) % 3 != 0
+                Circle()
+                    .fill(light.color)
+                    .frame(width: 6, height: 6)
+                    .opacity(on ? 1 : 0.25)
+                    .shadow(color: light.color.opacity(on ? 0.9 : 0), radius: 3)
+                    .position(x: geo.size.width * light.x, y: geo.size.height * light.y)
+            }
+        }
+    }
+}
+
+/// Three stacked triangles, widest at the bottom.
+struct ChristmasTreeShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let w = rect.width, h = rect.height, x = rect.midX
+        // (top, bottom, half width at the bottom) of each tier, as fractions
+        let tiers: [(CGFloat, CGFloat, CGFloat)] = [(0.0, 0.42, 0.26), (0.20, 0.70, 0.38), (0.42, 1.0, 0.5)]
+        for (top, bottom, half) in tiers {
+            path.move(to: CGPoint(x: x, y: rect.minY + h * top))
+            path.addLine(to: CGPoint(x: x + w * half, y: rect.minY + h * bottom))
+            path.addLine(to: CGPoint(x: x - w * half, y: rect.minY + h * bottom))
+            path.closeSubpath()
+        }
+        return path
+    }
+}
+
+/// Snow falling behind the Home screen: about 60 flakes drawn in one Canvas, 30 frames a second while it shows.
+/// None with Reduce Motion on. Decorative only, never takes a touch.
+struct SnowfallView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+
+    private struct Flake {
+        let x: Double // 0...1 of the width
+        let speed: Double // screen heights per second
+        let size: Double
+        let sway: Double // points
+        let phase: Double
+        let start: Double // 0...1 of the fall
+        let star: Bool
+    }
+
+    private static let flakes: [Flake] = {
+        var generator = SystemRandomNumberGenerator()
+        return (0 ..< 60).map { _ in
+            let size = Double.random(in: 2 ... 6, using: &generator)
+            return Flake(
+                x: Double.random(in: 0 ... 1, using: &generator),
+                speed: 0.03 + size * 0.012,
+                size: size,
+                sway: Double.random(in: 6 ... 22, using: &generator),
+                phase: Double.random(in: 0 ... (2 * .pi), using: &generator),
+                start: Double.random(in: 0 ... 1, using: &generator),
+                star: size > 4.8
+            )
+        }
+    }()
+
+    var body: some View {
+        if !reduceMotion {
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                Canvas { context, canvasSize in
+                    let t = timeline.date.timeIntervalSinceReferenceDate
+                    let flakeColor: Color = colorScheme == .dark
+                        ? Color.white.opacity(0.75)
+                        : Color(red: 0.55, green: 0.68, blue: 0.85).opacity(0.7)
+                    let star = context.resolve(Text("❄").font(.system(size: 13)).foregroundColor(flakeColor))
+                    for flake in Self.flakes {
+                        // every step typed, Double then CGFloat, so the compiler has nothing to work out
+                        let progress: Double = flake.start + t * flake.speed
+                        let fall: Double = progress.truncatingRemainder(dividingBy: 1.1) - 0.05
+                        let drift: Double = sin(t * 0.8 + flake.phase) * flake.sway
+                        let width = Double(canvasSize.width)
+                        let height = Double(canvasSize.height)
+                        let x = CGFloat(flake.x * width + drift)
+                        let y = CGFloat(fall * height)
+                        if flake.star {
+                            context.draw(star, at: CGPoint(x: x, y: y))
+                        } else {
+                            let rect = CGRect(x: x, y: y, width: CGFloat(flake.size), height: CGFloat(flake.size))
+                            context.fill(Path(ellipseIn: rect), with: .color(flakeColor))
+                        }
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 }

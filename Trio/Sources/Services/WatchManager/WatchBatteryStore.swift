@@ -22,4 +22,18 @@ enum WatchBatteryStore {
         guard Date().timeIntervalSince(date) < maxAge else { return nil }
         return WatchBattery(battery: percent, isCharging: saved["charging"] as? Bool ?? false, timestamp: date)
     }
+
+    /// The watch's last report, however old: in watch mode a watch that went quiet after a low one most likely ran
+    /// out (c300).
+    static var lastReport: WatchBattery? {
+        guard let saved = UserDefaults.standard.dictionary(forKey: key),
+              let percent = (saved["percent"] as? NSNumber)?.intValue,
+              let seconds = saved["date"] as? TimeInterval
+        else { return nil }
+        return WatchBattery(
+            battery: percent,
+            isCharging: saved["charging"] as? Bool ?? false,
+            timestamp: Date(timeIntervalSince1970: seconds)
+        )
+    }
 }

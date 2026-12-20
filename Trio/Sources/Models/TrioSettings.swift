@@ -53,12 +53,21 @@ struct TrioSettings: JSON, Equatable, Encodable {
     var low: Decimal = 70
     var glucoseColorScheme: GlucoseColorScheme = .dynamicColor
     var xGridLines: Bool = true
+    /// Home without the basal pane, the COB/IOB pane, the forecast, the COB field and the eventual glucose.
+    var simpleHomeScreen: Bool = true
     var yGridLines: Bool = true
     var hideInsulinBadge: Bool = false
     var allowDilution: Bool = false
     var insulinConcentration: Decimal = 1
     var showCobIobChart: Bool = true
     var rulerMarks: Bool = true
+    var showPreviousDayGlucose: Bool = false
+    /// Whether the animated trend icon (rocket/plane/UFO/parachute) shows briefly on the
+    /// Home dashboard each time it's opened.
+    var showTrendAnimation: Bool = true
+    /// From 1 December to 6 January: snow behind the Home screen and the glucose bubble as a Christmas tree in the
+    /// glucose's color.
+    var christmasLook: Bool = true
     var bolusDisplayThreshold: BolusDisplayThreshold = .allUnits
     var forecastDisplayType: ForecastDisplayType = .cone
     var maxCarbs: Decimal = 250
@@ -66,6 +75,23 @@ struct TrioSettings: JSON, Equatable, Encodable {
     var maxProtein: Decimal = 250
     var confirmBolusFaster: Bool = false
     var showForecastWatch: Bool = false
+    /// Lets the watch start untethered mode from the phone's saved grant while the iPhone is unavailable. Off until
+    /// chosen: the watch would dose from a copy of the phone's state that may be some time old.
+    var allowUntetheredStartWithoutPhoneWatch: Bool = false
+    /// With Allow Start Without iPhone on: the watch starts untethered mode by itself when the iPhone stops
+    /// sending readings and is out of reach (Elias Maurer's fallback loop). Off until chosen.
+    var fallbackLoopWatch: Bool = false
+    /// The watch keeps Trio running through untethered mode with a workout session that is never saved.
+    var untetheredWorkoutWatch: Bool = false
+    /// What Extended Untethered Mode's minimal watch screen shows, and where.
+    var watchGlanceLayout: WatchGlanceLayout = .standard
+    /// Off: the workout keeps Trio running, but the wrist shows the full app, not the minimal screen.
+    var watchGlanceEnabled: Bool = true
+    /// Untethered watch mode offered at all: off, neither the phone nor the watch starts it.
+    var untetheredModeWatch: Bool = true
+    /// While untethered with the phone out of reach, the watch uploads its readings and loops to Nightscout itself,
+    /// over Wi-Fi or its own cellular connection. Off until chosen.
+    var nightscoutUploadWatch: Bool = false
     var watchUsageMode: WatchUsageMode = .companion
     /// The watch’s own urgent low alarm sounds through Silent Mode.
     var useCriticalAlertsWatch: Bool = false
@@ -76,14 +102,32 @@ struct TrioSettings: JSON, Equatable, Encodable {
     var watchComplicationSecondaryValue: WatchComplicationValue = WatchComplicationDefaults.secondaryValue
     var watchComplicationStaleMinutes: Int = WatchComplicationDefaults.staleMinutes
     var watchComplicationColorMode: WatchComplicationColorMode = WatchComplicationDefaults.colorMode
+    var watchActivityEnabled: Bool = false
+    /// Runs a workout session on the watch for minute-by-minute heart rate and steps
+    var watchActivityPreciseMode: Bool = false
     var overrideFactor: Decimal = 0.8
     var fattyMeals: Bool = false
     var fattyMealFactor: Decimal = 0.7
     var sweetMeals: Bool = false
     var sweetMealFactor: Decimal = 1
+    /// c330: the bolus calculator works from oref's eventual BG instead of the current BG and trend
+    var bolusFromOrefPrediction: Bool = false
     var mealTimeReminderEnabled: Bool = false
     var mealTimeReminderPresets: [Decimal] = [15, 30]
     var displayPresets: Bool = true
+    var showMealTime: Bool = true
+    var showMealNote: Bool = true
+    var showExternalInsulin: Bool = true
+    /// The treatment sheet's layout (Settings › Treatments › Treatment Sheet): the chart with its pills on top, then
+    /// the rows in this order. Carbs, the recommendation and the bolus are always among them.
+    var showTreatmentChart: Bool = true
+    var treatmentSheetPills: [TreatmentSheetPill] = TreatmentSheetPill.defaultPills
+    var treatmentSheetRows: [TreatmentSheetRow] = TreatmentSheetRow.defaultOrder
+    /// "Change pump!" alarm when the pod is 2 days 6 hours old (Settings › Treatments › Bolus Calculator).
+    var podChangeReminderEnabled: Bool = false
+    /// A bolus once a new pod runs (`PodChangeBolus`), of `podChangeBolusUnits`.
+    var podChangeBolusEnabled: Bool = false
+    var podChangeBolusUnits: Decimal = 0.3
     var confirmBolus: Bool = false
     var enableQuickPickTreatments: Bool = false
     var useLiveActivity: Bool = false
@@ -91,11 +135,22 @@ struct TrioSettings: JSON, Equatable, Encodable {
     var smartStackView: LockScreenView = .simple
     var liveActivitySimpleFontSize: LiveActivityFontSize = .large
     var displayGlucoseForecasts: Bool = false
+    var showBubbleInLiveActivity: Bool = true
     var bolusShortcut: BolusShortcutLimit = .notAllowed
     var timeInRangeType: TimeInRangeType = .timeInTightRange
     var homeStatsPanelFace: HomeStatsPanelFace = .timeInRange
     var homeStatsPanelRange: HomeStatsPanelRange = .today
     var requireAdjustmentsConfirmation: Bool = false
+
+    /// Whether the app should request iOS's Critical Alerts authorization, letting
+    /// urgent alarms (e.g. urgent-low glucose, not-looping) bypass Silent Mode and Do Not Disturb.
+    var useCriticalAlerts: Bool = false
+
+    /// Whether a hardware volume-button press (while a critical alarm's own audio is
+    /// sounding) snoozes that alarm for 15 minutes. Off by default: an ordinary
+    /// volume-down press (e.g. during a call, or adjusting media volume) could
+    /// otherwise silence a genuine urgent-low alarm without the user meaning to.
+    var useVolumeButtonSnooze: Bool = false
 
     /// Selected Garmin watchface (Trio or SwissAlpine)
     var garminWatchface: GarminWatchface = .trio
@@ -245,6 +300,10 @@ extension TrioSettings: Decodable {
             settings.sweetMealFactor = sweetMealFactor
         }
 
+        if let bolusFromOrefPrediction = try? container.decode(Bool.self, forKey: .bolusFromOrefPrediction) {
+            settings.bolusFromOrefPrediction = bolusFromOrefPrediction
+        }
+
         if let mealTimeReminderEnabled = try? container.decode(Bool.self, forKey: .mealTimeReminderEnabled) {
             settings.mealTimeReminderEnabled = mealTimeReminderEnabled
         }
@@ -293,6 +352,10 @@ extension TrioSettings: Decodable {
             settings.xGridLines = xGridLines
         }
 
+        if let value = try? container.decode(Bool.self, forKey: .simpleHomeScreen) {
+            settings.simpleHomeScreen = value
+        }
+
         if let yGridLines = try? container.decode(Bool.self, forKey: .yGridLines) {
             settings.yGridLines = yGridLines
         }
@@ -315,6 +378,26 @@ extension TrioSettings: Decodable {
 
         if let rulerMarks = try? container.decode(Bool.self, forKey: .rulerMarks) {
             settings.rulerMarks = rulerMarks
+        }
+
+        if let useCriticalAlerts = try? container.decode(Bool.self, forKey: .useCriticalAlerts) {
+            settings.useCriticalAlerts = useCriticalAlerts
+        }
+
+        if let useVolumeButtonSnooze = try? container.decode(Bool.self, forKey: .useVolumeButtonSnooze) {
+            settings.useVolumeButtonSnooze = useVolumeButtonSnooze
+        }
+
+        if let showPreviousDayGlucose = try? container.decode(Bool.self, forKey: .showPreviousDayGlucose) {
+            settings.showPreviousDayGlucose = showPreviousDayGlucose
+        }
+
+        if let showTrendAnimation = try? container.decode(Bool.self, forKey: .showTrendAnimation) {
+            settings.showTrendAnimation = showTrendAnimation
+        }
+
+        if let christmasLook = try? container.decode(Bool.self, forKey: .christmasLook) {
+            settings.christmasLook = christmasLook
         }
 
         if let bolusDisplayThreshold = try? container.decode(BolusDisplayThreshold.self, forKey: .bolusDisplayThreshold) {
@@ -345,8 +428,36 @@ extension TrioSettings: Decodable {
             settings.confirmBolusFaster = confirmBolusFaster
         }
 
+        if let allowStart = try? container.decode(Bool.self, forKey: .allowUntetheredStartWithoutPhoneWatch) {
+            settings.allowUntetheredStartWithoutPhoneWatch = allowStart
+        }
+
+        if let fallbackLoopWatch = try? container.decode(Bool.self, forKey: .fallbackLoopWatch) {
+            settings.fallbackLoopWatch = fallbackLoopWatch
+        }
+
+        if let untetheredWorkoutWatch = try? container.decode(Bool.self, forKey: .untetheredWorkoutWatch) {
+            settings.untetheredWorkoutWatch = untetheredWorkoutWatch
+        }
+
+        if let watchGlanceLayout = try? container.decode(WatchGlanceLayout.self, forKey: .watchGlanceLayout) {
+            settings.watchGlanceLayout = watchGlanceLayout
+        }
+
+        if let watchGlanceEnabled = try? container.decode(Bool.self, forKey: .watchGlanceEnabled) {
+            settings.watchGlanceEnabled = watchGlanceEnabled
+        }
+
         if let showForecastWatch = try? container.decode(Bool.self, forKey: .showForecastWatch) {
             settings.showForecastWatch = showForecastWatch
+        }
+
+        if let untetheredModeWatch = try? container.decode(Bool.self, forKey: .untetheredModeWatch) {
+            settings.untetheredModeWatch = untetheredModeWatch
+        }
+
+        if let nightscoutUploadWatch = try? container.decode(Bool.self, forKey: .nightscoutUploadWatch) {
+            settings.nightscoutUploadWatch = nightscoutUploadWatch
         }
 
         if let watchUsageMode = try? container.decode(WatchUsageMode.self, forKey: .watchUsageMode) {
@@ -381,8 +492,53 @@ extension TrioSettings: Decodable {
             settings.watchComplicationColorMode = value
         }
 
+        if let watchActivityEnabled = try? container.decode(Bool.self, forKey: .watchActivityEnabled) {
+            settings.watchActivityEnabled = watchActivityEnabled
+        }
+
+        if let watchActivityPreciseMode = try? container.decode(Bool.self, forKey: .watchActivityPreciseMode) {
+            settings.watchActivityPreciseMode = watchActivityPreciseMode
+        }
+
         if let displayPresets = try? container.decode(Bool.self, forKey: .displayPresets) {
             settings.displayPresets = displayPresets
+        }
+
+        if let showMealTime = try? container.decode(Bool.self, forKey: .showMealTime) {
+            settings.showMealTime = showMealTime
+        }
+
+        if let showMealNote = try? container.decode(Bool.self, forKey: .showMealNote) {
+            settings.showMealNote = showMealNote
+        }
+
+        if let showExternalInsulin = try? container.decode(Bool.self, forKey: .showExternalInsulin) {
+            settings.showExternalInsulin = showExternalInsulin
+        }
+
+        if let value = try? container.decode(Bool.self, forKey: .showTreatmentChart) {
+            settings.showTreatmentChart = value
+        }
+
+        // read as names, so a part a later build drops (or adds) doesn't lose the whole layout
+        if let raw = try? container.decode([String].self, forKey: .treatmentSheetPills) {
+            settings.treatmentSheetPills = TreatmentSheetPill.normalized(raw.compactMap(TreatmentSheetPill.init(rawValue:)))
+        }
+
+        if let raw = try? container.decode([String].self, forKey: .treatmentSheetRows) {
+            settings.treatmentSheetRows = TreatmentSheetRow.normalized(raw.compactMap(TreatmentSheetRow.init(rawValue:)))
+        }
+
+        if let value = try? container.decode(Bool.self, forKey: .podChangeReminderEnabled) {
+            settings.podChangeReminderEnabled = value
+        }
+
+        if let value = try? container.decode(Bool.self, forKey: .podChangeBolusEnabled) {
+            settings.podChangeBolusEnabled = value
+        }
+
+        if let value = try? container.decode(Decimal.self, forKey: .podChangeBolusUnits) {
+            settings.podChangeBolusUnits = min(max(value, 0.1), 0.5)
         }
 
         if let confirmBolus = try? container.decode(Bool.self, forKey: .confirmBolus) {
@@ -416,6 +572,10 @@ extension TrioSettings: Decodable {
 
         if let displayGlucoseForecasts = try? container.decode(Bool.self, forKey: .displayGlucoseForecasts) {
             settings.displayGlucoseForecasts = displayGlucoseForecasts
+        }
+
+        if let showBubbleInLiveActivity = try? container.decode(Bool.self, forKey: .showBubbleInLiveActivity) {
+            settings.showBubbleInLiveActivity = showBubbleInLiveActivity
         }
 
         if let bolusShortcut = try? container.decode(BolusShortcutLimit.self, forKey: .bolusShortcut) {
@@ -463,6 +623,80 @@ extension TrioSettings: Decodable {
             settings.isWatchfaceDataEnabled = isWatchfaceDataEnabled
         }
 
+        // before the sheet could be arranged, meal time, note and external insulin each had a switch: what was
+        // switched off stays off
+        if !container.contains(.treatmentSheetRows) {
+            settings.treatmentSheetRows = TreatmentSheetRow.defaultOrder.filter { row in
+                switch row {
+                case .mealTime: settings.showMealTime
+                case .note: settings.showMealNote
+                case .externalInsulin: settings.showExternalInsulin
+                default: true
+                }
+            }
+        }
+
         self = settings
+    }
+}
+
+/// A row of the treatment sheet, in the order the user chose (Settings › Treatments › Treatment Sheet).
+enum TreatmentSheetRow: String, Codable, CaseIterable, Identifiable {
+    case carbs
+    case fatProtein
+    case mealTime
+    case note
+    case bolusOptions
+    case iob
+    case recommendation
+    case bolus
+    case mealReminder
+    case externalInsulin
+
+    var id: String { rawValue }
+
+    /// Always on the sheet: what a treatment needs.
+    var isRequired: Bool { self == .carbs || self == .recommendation || self == .bolus }
+
+    /// The sheet as it was before it could be arranged.
+    static let defaultOrder: [TreatmentSheetRow] = [
+        .carbs, .fatProtein, .mealTime, .note, .bolusOptions, .iob, .recommendation, .bolus, .mealReminder, .externalInsulin
+    ]
+
+    /// Each row once, and the required ones always there (at their usual place when missing).
+    static func normalized(_ rows: [TreatmentSheetRow]) -> [TreatmentSheetRow] {
+        var result: [TreatmentSheetRow] = []
+        for row in rows where !result.contains(row) {
+            result.append(row)
+        }
+        for required in defaultOrder where required.isRequired && !result.contains(required) {
+            // after the row that precedes it by default, if that is there
+            let before = defaultOrder.prefix { $0 != required }.last { result.contains($0) }
+            let index = before.flatMap { result.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+            result.insert(required, at: index)
+        }
+        return result
+    }
+}
+
+/// A pill above the treatment sheet's chart.
+enum TreatmentSheetPill: String, Codable, CaseIterable, Identifiable {
+    case carbs
+    case currentGlucose
+    case eventualGlucose
+    case iob
+    case cob
+
+    var id: String { rawValue }
+
+    static let limit = 4
+    static let defaultPills: [TreatmentSheetPill] = [.carbs, .currentGlucose, .eventualGlucose]
+
+    static func normalized(_ pills: [TreatmentSheetPill]) -> [TreatmentSheetPill] {
+        var result: [TreatmentSheetPill] = []
+        for pill in pills where !result.contains(pill) && result.count < limit {
+            result.append(pill)
+        }
+        return result
     }
 }

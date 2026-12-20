@@ -70,6 +70,11 @@ public extension PumpEventStored {
         case nsAnnouncement = "Announcement"
         case nsSensorChange = "Sensor Start"
         case nsExercise = "Exercise"
+        /// A time the Apple Watch had the pump (untethered), for followers to show like an override.
+        case nsUntethered = "Untethered Watch"
+        /// A reading the sensor marks unreliable, for followers (LoopFollow) to show greyed; its own type, so
+        /// nothing reads it as a BG check.
+        case nsUnreliableGlucose = "Unreliable Glucose"
         case nsProfileSwitch = "Profile Switch"
         case capillaryGlucose = "BG Check"
     }

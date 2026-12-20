@@ -20,6 +20,10 @@ extension Stat {
         var loopStatRecords: [LoopStatRecord] = []
         var loopStats: [LoopStatsProcessedData] = []
         var groupedLoopStats: [LoopStatsByPeriod] = []
+        var algorithmAdjustmentStats: [AlgorithmAdjustmentPoint] = []
+        var boostShadowPoints: [BoostShadowPoint] = []
+        var boostLoopsWithoutLine = 0
+        var mealImpactEvents: [MealImpactEvent] = []
         var bolusStats: [BolusStats] = []
         var hourlyStats: [HourlyStats] = []
         var glucoseRangeStats: [GlucoseRangeStats] = []
@@ -60,10 +64,31 @@ extension Stat {
         // Selected Duration for Meal Stats
         var selectedIntervalForMealStats: StatsTimeInterval = .day
 
+        // Selected Duration for Food Impact Stats
+        var selectedIntervalForMealImpactStats: StatsTimeInterval = .day {
+            didSet {
+                setupMealImpactStats()
+            }
+        }
+
         // Selected Duration for Loop Stats
         var selectedIntervalForLoopStats: StatsTimeIntervalWithToday = .today {
             didSet {
                 setupLoopStatRecords()
+            }
+        }
+
+        // Selected Duration for Algorithm Adjustment Stats
+        var selectedIntervalForAlgorithmStats: StatsTimeIntervalWithToday = .today {
+            didSet {
+                setupAlgorithmAdjustmentStats()
+            }
+        }
+
+        // Selected Duration for the Boost tab
+        var selectedIntervalForBoostStats: StatsTimeIntervalWithToday = .today {
+            didSet {
+                setupBoostShadowStats()
             }
         }
 
@@ -104,7 +129,10 @@ extension Stat {
 
             setupTDDStats()
             setupBolusStats()
+            setupAlgorithmAdjustmentStats()
+            setupBoostShadowStats()
             setupMealStats()
+            setupMealImpactStats()
             setupGlucoseDailyStats()
             units = settingsManager.settings.units
             eA1cDisplayUnit = settingsManager.settings.eA1cDisplayUnit
@@ -409,6 +437,14 @@ extension Stat.StateModel {
         case looping
         /// Meal-related statistics and correlations
         case meals
+        /// Algorithm adjustment history (ISF, CR, AF, basal rate) statistics
+        case algorithmAdjustments
+        /// Food impact statistics -- BG excursion tracked per meal, from prebolus through peak to flattening out
+        case foodImpact
+        /// The SMBs Trio gave beside the ones Boost would have given (its Shadow line in each loop's reason)
+        case boost
+        /// Settings checks and scenario detection on stored history
+        case analysis
 
         var id: String { rawValue }
 
@@ -422,6 +458,20 @@ extension Stat.StateModel {
                 return String(localized: "Looping", comment: "Title for looping and system statistics")
             case .meals:
                 return String(localized: "Meals", comment: "Title for meal-related statistics")
+            case .algorithmAdjustments:
+                return String(
+                    localized: "Algorithm",
+                    comment: "Title for algorithm adjustment history statistics (ISF, CR, AF, basal rate)"
+                )
+            case .foodImpact:
+                return String(
+                    localized: "Food Impact",
+                    comment: "Title for food impact statistics (BG excursion per meal)"
+                )
+            case .boost:
+                return String(localized: "Boost", comment: "Title for the Boost comparison statistics")
+            case .analysis:
+                return String(localized: "Analysis", comment: "Title for the settings analysis")
             }
         }
     }

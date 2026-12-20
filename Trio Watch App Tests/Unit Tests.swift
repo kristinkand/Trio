@@ -1,6 +1,6 @@
 import SwiftUI
 import Testing
-@testable import Trio
+@testable import Trio_Watch_App
 import UIKit
 import WatchKit
 

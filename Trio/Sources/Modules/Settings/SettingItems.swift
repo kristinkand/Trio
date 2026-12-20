@@ -221,21 +221,38 @@ enum SettingItems {
             title: "Bolus Calculator",
             view: .bolusCalculatorConfig,
             searchContents: [
-                "Display Meal Presets",
+                "Pod Change Reminder",
                 "Recommended Bolus Percentage",
                 "Enable Reduced Bolus Factor",
                 "Reduced Bolus Factor",
                 "Enable Super Bolus",
                 "Super Bolus Factor",
-                "Very Low Glucose Warning"
+                "Very Low Glucose Warning",
+                "Enable Meal-Time Reminder Option",
+                "Remind Me to Eat"
             ],
             scrollTargetLabels: [
                 "Enable Reduced Bolus Factor": "Enable Reduced Bolus Option",
                 "Reduced Bolus Factor": "Enable Reduced Bolus Option",
                 "Enable Super Bolus": "Enable Super Bolus Option",
-                "Super Bolus Factor": "Enable Super Bolus Option"
+                "Super Bolus Factor": "Enable Super Bolus Option",
+                "Remind Me to Eat": "Enable Meal-Time Reminder Option"
             ],
             path: ["Features", "Treatments", "Bolus Calculator"]
+        ),
+        SettingItem(
+            title: "Treatment Sheet",
+            view: .treatmentSheetConfig,
+            searchContents: [
+                "Display Meal Presets",
+                "Show Meal Time",
+                "Show Meal Note",
+                "Show External Insulin",
+                "Forecast Chart",
+                "Pills",
+                "Treatment Sheet Order"
+            ],
+            path: ["Features", "Treatments", "Treatment Sheet"]
         ),
         SettingItem(
             title: "Quick-Pick Treatments",

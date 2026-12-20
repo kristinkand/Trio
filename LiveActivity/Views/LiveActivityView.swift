@@ -51,35 +51,41 @@ struct LiveActivityView: View {
 
         } else if context.state.useDetailedViewIOS {
             VStack {
-                LiveActivityChartView(context: context, additionalState: context.state.detailedViewState)
-                    .frame(maxWidth: UIScreen.main.bounds.width * 0.9)
-                    .frame(height: 80)
-                    .overlay(alignment: .topLeading) {
-                        HStack(spacing: 4) {
-                            if context.state.detailedViewState.isOverrideActive {
-                                Text(context.state.detailedViewState.overrideName)
-                                    .font(.footnote)
-                                    .fontWeight(.bold)
-                                    .foregroundStyle(.white)
-                                    .padding(6)
-                                    .background {
-                                        RoundedRectangle(cornerRadius: 10)
-                                            .fill(Color.purple.opacity(colorScheme == .dark ? 0.6 : 0.8))
-                                    }
-                            }
-                            if context.state.detailedViewState.isTempTargetActive {
-                                Text(context.state.detailedViewState.tempTargetName)
-                                    .font(.footnote)
-                                    .fontWeight(.bold)
-                                    .foregroundStyle(.white)
-                                    .padding(6)
-                                    .background {
-                                        RoundedRectangle(cornerRadius: 10)
-                                            .fill(Color("LoopGreen").opacity(colorScheme == .dark ? 0.6 : 0.8))
-                                    }
+                HStack(alignment: .center, spacing: 8) {
+                    if context.state.detailedViewState.showBubble {
+                        LiveActivityBubbleView(context: context, glucoseColor: glucoseColor)
+                    }
+
+                    LiveActivityChartView(context: context, additionalState: context.state.detailedViewState)
+                        .frame(maxWidth: UIScreen.main.bounds.width * 0.9)
+                        .frame(height: context.state.boost == nil ? 80 : 62) // room for the Boost line
+                        .overlay(alignment: .topLeading) {
+                            HStack(spacing: 4) {
+                                if context.state.detailedViewState.isOverrideActive {
+                                    Text(context.state.detailedViewState.overrideName)
+                                        .font(.footnote)
+                                        .fontWeight(.bold)
+                                        .foregroundStyle(.white)
+                                        .padding(6)
+                                        .background {
+                                            RoundedRectangle(cornerRadius: 10)
+                                                .fill(Color.purple.opacity(colorScheme == .dark ? 0.6 : 0.8))
+                                        }
+                                }
+                                if context.state.detailedViewState.isTempTargetActive {
+                                    Text(context.state.detailedViewState.tempTargetName)
+                                        .font(.footnote)
+                                        .fontWeight(.bold)
+                                        .foregroundStyle(.white)
+                                        .padding(6)
+                                        .background {
+                                            RoundedRectangle(cornerRadius: 10)
+                                                .fill(Color("LoopGreen").opacity(colorScheme == .dark ? 0.6 : 0.8))
+                                        }
+                                }
                             }
                         }
-                    }
+                }
 
                 let widgetItems = context.state.detailedViewState.widgetItems.filter { $0 != .wideContinuation }
 
@@ -188,6 +194,10 @@ struct LiveActivityView: View {
                         }
                     }
                 }
+
+                if let boost = context.state.boost {
+                    LiveActivityBoostView(boost: boost)
+                }
             }
             .addLiveActivityModifiers(isWatchOS: false)
         } else {
@@ -197,20 +207,25 @@ struct LiveActivityView: View {
                 if context.state.isInitialState {
                     Text("Live Activity Expired. Open Trio to Refresh").minimumScaleFactor(0.01)
                 } else {
-                    HStack(spacing: 3) {
-                        LiveActivityBGAndTrendView(context: context, size: .expanded, glucoseColor: glucoseColor)
-                            .font(simpleViewStyle.glucoseFont)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.6)
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 5) {
-                            LiveActivityGlucoseDeltaLabelView(
-                                context: context,
-                                glucoseColor: hasStaticColorScheme ? .primary : glucoseColor
-                            ).font(.title3)
-                            LiveActivityUpdatedLabelView(context: context, isDetailedLayout: false)
-                                .font(.caption)
-                                .foregroundStyle(.primary.opacity(0.7))
+                    VStack(spacing: 4) {
+                        HStack(spacing: 3) {
+                            LiveActivityBGAndTrendView(context: context, size: .expanded, glucoseColor: glucoseColor)
+                                .font(simpleViewStyle.glucoseFont)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 5) {
+                                LiveActivityGlucoseDeltaLabelView(
+                                    context: context,
+                                    glucoseColor: hasStaticColorScheme ? .primary : glucoseColor
+                                ).font(.title3)
+                                LiveActivityUpdatedLabelView(context: context, isDetailedLayout: false)
+                                    .font(.caption)
+                                    .foregroundStyle(.primary.opacity(0.7))
+                            }
+                        }
+                        if let boost = context.state.boost {
+                            LiveActivityBoostView(boost: boost)
                         }
                     }
                 }
@@ -247,9 +262,16 @@ struct LiveActivityExpandedBottomView: View {
     var body: some View {
         if context.state.isInitialState {
             Text("Live Activity Expired. Open Trio to Refresh").minimumScaleFactor(0.01)
-        } else if context.state.useDetailedViewIOS {
-            LiveActivityChartView(context: context, additionalState: context.state.detailedViewState)
-                .addIsWatchOS()
+        } else {
+            VStack(spacing: 4) {
+                if context.state.useDetailedViewIOS {
+                    LiveActivityChartView(context: context, additionalState: context.state.detailedViewState)
+                        .addIsWatchOS()
+                }
+                if let boost = context.state.boost {
+                    LiveActivityBoostView(boost: boost)
+                }
+            }
         }
     }
 }

@@ -1,7 +1,7 @@
 [submodule "LoopKit"]
 	path = LoopKit
-	url = https://github.com/LoopKit/LoopKit.git
-	branch = dev
+	url = https://github.com/kristinkand/LoopKit.git
+	branch = untethered-loop-dev
 [submodule "dexcom-share-client-swift"]
 	path = dexcom-share-client-swift
 	url = https://github.com/LoopKit/dexcom-share-client-swift.git
@@ -12,8 +12,8 @@
 	branch = dev
 [submodule "G7SensorKit"]
 	path = G7SensorKit
-	url = https://github.com/LoopKit/G7SensorKit.git
-	branch = dev
+	url = https://github.com/kristinkand/G7SensorKit.git
+	branch = untethered-loop-dev
 [submodule "MinimedKit"]
 	path = MinimedKit
 	url = https://github.com/LoopKit/MinimedKit.git
@@ -36,8 +36,8 @@
 	branch = dev
 [submodule "OmnipodKit"]
 	path = OmnipodKit
-	url = https://github.com/loopandlearn/OmnipodKit
-	branch = next-dev
+	url = https://github.com/kristinkand/OmnipodKit.git
+	branch = untethered-loop-dev
 [submodule "AccuChekKit"]
 	path = AccuChekKit
 	url = https://github.com/manu-d6s/AccuChekKit.git

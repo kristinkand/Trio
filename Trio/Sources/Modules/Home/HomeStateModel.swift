@@ -102,6 +102,8 @@ extension Home {
         var glucoseColorScheme: GlucoseColorScheme = .staticColor
         var eA1cDisplayUnit: EstimatedA1cDisplayUnit = .percent
         var displayXgridLines: Bool = false
+        /// Settings › User Interface › Simple Home Screen
+        var simpleHomeScreen: Bool = true
         var displayYgridLines: Bool = false
         var thresholdLines: Bool = false
         var bolusDisplayThreshold: BolusDisplayThreshold = .allUnits
@@ -114,6 +116,10 @@ extension Home {
         var waitForSuggestion: Bool = false
         var glucoseFromPersistence: [GlucoseStored] = []
         var latestTwoGlucoseValues: [GlucoseStored] = []
+        var glucoseFromPersistenceYesterday: [GlucoseStored] = []
+        var showPreviousDayGlucose: Bool = false
+        var showTrendAnimation: Bool = true
+        var christmasLook: Bool = true
         var carbsFromPersistence: [CarbEntryStored] = []
         var fpusFromPersistence: [CarbEntryStored] = []
         var determinationsFromPersistence: [OrefDetermination] = []
@@ -133,6 +139,8 @@ extension Home {
         var overrideRunStored: [OverrideRunStored] = []
         var tempTargetStored: [TempTargetStored] = []
         var tempTargetRunStored: [TempTargetRunStored] = []
+        /// Bumped whenever Profile starts, stops or ends, so the chart's mint band redraws.
+        var weekendProfileRevision: Int = 0
         var isOverrideCancelled: Bool = false
         var preprocessedData: [(id: UUID, forecast: Forecast, forecastValue: ForecastValue)] = []
         var pumpStatusHighlightMessage: String?
@@ -159,35 +167,6 @@ extension Home {
         var hasDeviceIssue: Bool {
             if pumpStatusHighlightMessage != nil { return true }
             return timerDate.timeIntervalSince(lastGlucoseDate ?? .distantPast) > MultiUsePanelState.cgmStaleAfter
-        }
-
-        /// What the pump is delivering right now.
-        var activeBasalDelivery: ScheduledBasalInference.Delivery? {
-            // no pump, no delivery to report
-            guard !pumpName.isEmpty else { return nil }
-
-            // the tick only drives re-evaluation; the real clock decides
-            let now = max(timerDate, Date())
-
-            return ScheduledBasalInference.delivery(
-                events: tempBasals.map { event in
-                    let start = event.timestamp ?? .distantPast
-                    // stored duration is whole minutes, rounded
-                    let end = event.tempBasal?.endDate
-                        ?? start.addingTimeInterval(Double(event.tempBasal?.duration ?? 0) * 60)
-                    return ScheduledBasalInference.BasalEvent(
-                        start: start,
-                        end: end,
-                        rate: event.tempBasal?.rate?.decimalValue ?? 0,
-                        isScheduled: event.tempBasal?.isScheduledBasal ?? false
-                    )
-                },
-                suspensions: suspendAndResumeEvents.compactMap { event in
-                    event.timestamp.map { ($0, event.type == EventType.pumpSuspend.rawValue) }
-                },
-                profile: basalProfile,
-                now: now
-            )
         }
 
         var showCarbsRequiredBadge: Bool = true
@@ -233,6 +212,22 @@ extension Home {
                 cacheName: nil
             )
             controller.delegate = glucoseControllerDelegate
+            return controller
+        }()
+
+        @ObservationIgnored let previousDayGlucoseControllerDelegate = FetchedResultsControllerDelegate()
+        @ObservationIgnored private(set) lazy var previousDayGlucoseController: NSFetchedResultsController<GlucoseStored> = {
+            let request = NSFetchRequest<GlucoseStored>(entityName: "GlucoseStored")
+            request.sortDescriptors = [NSSortDescriptor(keyPath: \GlucoseStored.date, ascending: true)]
+            request.predicate = NSPredicate.glucosePreviousDay
+            request.fetchBatchSize = 50
+            let controller = NSFetchedResultsController(
+                fetchRequest: request,
+                managedObjectContext: viewContext,
+                sectionNameKeyPath: nil,
+                cacheName: nil
+            )
+            controller.delegate = previousDayGlucoseControllerDelegate
             return controller
         }()
 
@@ -437,6 +432,9 @@ extension Home {
                 // Re-sync the chart domain even if no new reading arrived while backgrounded.
                 self.updateStartEndMarkers()
             }
+            reanchor(previousDayGlucoseController, with: NSPredicate.glucosePreviousDay) {
+                self.updatePreviousDayGlucoseFromController()
+            }
             reanchor(carbsController, with: NSPredicate.carbsForChart(since: chartHistoryStartDate)) {
                 self.updateCarbsFromController() }
             reanchor(fpuController, with: NSPredicate.fpusForChart(since: chartHistoryStartDate)) {
@@ -583,10 +581,6 @@ extension Home {
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.timerDate = Date()
-                    // pump status is not observable; a status-only change writes no event
-                    if self.manualTempBasal != self.apsManager.isManualTempBasal {
-                        self.manualTempBasal = self.apsManager.isManualTempBasal
-                    }
                     // The publisher only re-emits on state changes; re-pull
                     // so the arc + countdowns + status text advance during
                     // warmup / stabilizing / expiry. Simulator has no
@@ -747,9 +741,13 @@ extension Home {
             highGlucose = settingsManager.settings.high
             eA1cDisplayUnit = settingsManager.settings.eA1cDisplayUnit
             displayXgridLines = settingsManager.settings.xGridLines
+            simpleHomeScreen = settingsManager.settings.simpleHomeScreen
             displayYgridLines = settingsManager.settings.yGridLines
             bolusDisplayThreshold = settingsManager.settings.bolusDisplayThreshold
             thresholdLines = settingsManager.settings.rulerMarks
+            showPreviousDayGlucose = settingsManager.settings.showPreviousDayGlucose
+            showTrendAnimation = settingsManager.settings.showTrendAnimation
+            christmasLook = settingsManager.settings.christmasLook
             showCarbsRequiredBadge = settingsManager.settings.showCarbsRequiredBadge
             enableQuickPickTreatments = settingsManager.settings.enableQuickPickTreatments
             forecastDisplayType = settingsManager.settings.forecastDisplayType
@@ -924,7 +922,8 @@ extension Home {
         /// Sensor expiration for the home label. Prefers manager-reported
         /// dates; reverse-derives from `lifecycle.percentComplete` when not.
         /// `activatedAt` must be session start, not transmitter activation.
-        private static func resolveSensorExpiresAt(
+        /// Also what the watch's Devices page counts down to (`AppleWatchManager.peripheralDetails`).
+        static func resolveSensorExpiresAt(
             manager: CGMManagerUI?,
             glucoseSource: GlucoseSource?
         ) -> Date? {
@@ -1051,8 +1050,13 @@ extension Home.StateModel:
         eA1cDisplayUnit = settingsManager.settings.eA1cDisplayUnit
         glucoseColorScheme = settingsManager.settings.glucoseColorScheme
         displayXgridLines = settingsManager.settings.xGridLines
+        simpleHomeScreen = settingsManager.settings.simpleHomeScreen
         displayYgridLines = settingsManager.settings.yGridLines
         thresholdLines = settingsManager.settings.rulerMarks
+        showPreviousDayGlucose = settingsManager.settings.showPreviousDayGlucose
+        Task { await updatePreviousDayGlucoseFromController() }
+        showTrendAnimation = settingsManager.settings.showTrendAnimation
+        christmasLook = settingsManager.settings.christmasLook
         bolusDisplayThreshold = settingsManager.settings.bolusDisplayThreshold
         showCarbsRequiredBadge = settingsManager.settings.showCarbsRequiredBadge
         enableQuickPickTreatments = settingsManager.settings.enableQuickPickTreatments

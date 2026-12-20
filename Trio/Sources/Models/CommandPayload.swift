@@ -117,6 +117,10 @@ struct CommandPayload: Decodable, Sendable {
             }
         case .cancelOverride:
             description += "Cancel Override command."
+        case .startWeekendProfile:
+            description += "Start Profile command."
+        case .stopWeekendProfile:
+            description += "Stop Profile command."
         case .switchProfile:
             description += "Switch Profile command."
         case .saveProfile:
@@ -146,6 +150,8 @@ extension TrioRemoteControl {
         case meal
         case startOverride = "start_override"
         case cancelOverride = "cancel_override"
+        case startWeekendProfile = "start_weekend_profile"
+        case stopWeekendProfile = "stop_weekend_profile"
         case deleteMeal = "delete_meal"
         case editMeal = "edit_meal"
         case switchProfile = "switch_profile"
@@ -177,6 +183,10 @@ extension TrioRemoteControl {
                 return "Start Override"
             case .cancelOverride:
                 return "Cancel Override"
+            case .startWeekendProfile:
+                return "Start Profile"
+            case .stopWeekendProfile:
+                return "Stop Profile"
             case .deleteMeal:
                 return "Delete Meal"
             case .editMeal:

@@ -82,7 +82,8 @@ extension Home.RootView {
             cgmProgress: state.cgmProgressHighlight,
             cgmStatus: state.cgmDisplayState,
             cgmSensorExpiresAt: state.cgmSensorExpiresAt,
-            cgmWarmupEndsAt: state.cgmWarmupEndsAt
+            cgmWarmupEndsAt: state.cgmWarmupEndsAt,
+            christmas: isChristmasLook
         )
         .onTapGesture {
             if !state.cgmAvailable {
@@ -109,15 +110,43 @@ extension Home.RootView {
     }
 
     var pumpView: some View {
-        PumpView(
-            reservoir: state.reservoir,
-            name: state.pumpName,
-            expiresAtDate: state.pumpExpiresAtDate,
-            activatedAtDate: state.pumpActivatedAtDate,
-            timerDate: state.timerDate,
-            pumpStatusHighlightMessage: state.pumpStatusHighlightMessage,
-            battery: state.batteryFromPersistence
-        )
+        UntetheredPumpGate(manager: resolver.resolve(UntetheredPhoneManager.self)!, now: state.timerDate) { display in
+            switch display {
+            case .phone:
+                PumpView(
+                    reservoir: state.reservoir,
+                    name: state.pumpName,
+                    expiresAtDate: state.pumpExpiresAtDate,
+                    activatedAtDate: state.pumpActivatedAtDate,
+                    timerDate: state.timerDate,
+                    pumpStatusHighlightMessage: state.pumpStatusHighlightMessage,
+                    battery: state.batteryFromPersistence
+                )
+            case let .watch(status):
+                PumpView(
+                    reservoir: status.reservoir,
+                    name: state.pumpName,
+                    expiresAtDate: status.expiresAt,
+                    activatedAtDate: nil,
+                    timerDate: state.timerDate,
+                    pumpStatusHighlightMessage: status.isSuspended
+                        ? "⚠️\n" + String(localized: "Insulin Suspended") + "\n⌚️"
+                        : nil,
+                    battery: [],
+                    onWatch: true
+                )
+            case .away:
+                PumpView(
+                    reservoir: nil,
+                    name: state.pumpName,
+                    expiresAtDate: nil,
+                    activatedAtDate: nil,
+                    timerDate: state.timerDate,
+                    pumpStatusHighlightMessage: "⌚️\n" + String(localized: "Pump on Apple Watch"),
+                    battery: []
+                )
+            }
+        }
         .onTapGesture {
             if state.pumpDisplayState == nil {
                 // shows user confirmation dialog with pump model choices, then proceeds to setup
@@ -126,6 +155,12 @@ extension Home.RootView {
                 // sends user to pump settings
                 state.shouldDisplayPumpSetupSheet.toggle()
             }
+        }
+        // watch mode: hand the pump to the watch, or take it back (25 November)
+        .onLongPressGesture {
+            guard state.pumpDisplayState != nil else { return }
+            UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+            showWatchModeSheet = true
         }
         // group reservoir/battery/pod into one button so VO reads it as a single control
         .accessibilityElement(children: .combine)
@@ -156,7 +191,8 @@ extension Home.RootView {
                 lastGlucoseDate: state.lastGlucoseDate,
                 lastPumpCommsDate: state.lastPumpCommsDate,
                 hasDeviceIssue: state.hasDeviceIssue,
-                determination: state.determinationsFromPersistence
+                determination: state.determinationsFromPersistence,
+                watchMode: resolver.resolve(UntetheredPhoneManager.self)?.isWatchShownInCharge ?? false
             )
             .onTapGesture {
                 state.isLoopStatusPresented = true
@@ -166,34 +202,36 @@ extension Home.RootView {
             .accessibilityAction { state.isLoopStatusPresented = true }
             /// eventualBG string at bottomTrailing
 
-            if let eventualBG = state.enactedAndNonEnactedDeterminations.first?.eventualBG {
-                let eventualGlucose = eventualBG as Decimal
-                HStack {
-                    Image(systemName: "arrow.right.circle")
-                        .font(.callout)
-                        .fontWeight(.bold)
+            if !state.simpleHomeScreen {
+                if let eventualBG = state.enactedAndNonEnactedDeterminations.first?.eventualBG {
+                    let eventualGlucose = eventualBG as Decimal
+                    HStack {
+                        Image(systemName: "arrow.right.circle")
+                            .font(.callout)
+                            .fontWeight(.bold)
 
-                    Text(eventualGlucose.formatted(for: state.units))
-                        .font(.callout)
-                        .fontWeight(.bold)
-                        .fontDesign(.rounded)
+                        Text(eventualGlucose.formatted(for: state.units))
+                            .font(.callout)
+                            .fontWeight(.bold)
+                            .fontDesign(.rounded)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text("Eventual glucose"))
+                    .accessibilityValue(Text(
+                        eventualGlucose.formatted(for: state.units)
+                            + " " + state.units.spokenValue
+                    ))
+                } else {
+                    HStack {
+                        Image(systemName: "arrow.right.circle")
+                            .font(.callout).fontWeight(.bold)
+                        Text("--")
+                            .font(.callout).fontWeight(.bold).fontDesign(.rounded)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text("Eventual glucose"))
+                    .accessibilityValue(Text(verbatim: "--"))
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text("Eventual glucose"))
-                .accessibilityValue(Text(
-                    eventualGlucose.formatted(for: state.units)
-                        + " " + state.units.spokenValue
-                ))
-            } else {
-                HStack {
-                    Image(systemName: "arrow.right.circle")
-                        .font(.callout).fontWeight(.bold)
-                    Text("--")
-                        .font(.callout).fontWeight(.bold).fontDesign(.rounded)
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text("Eventual glucose"))
-                .accessibilityValue(Text(verbatim: "--"))
             }
         }
     }

@@ -349,6 +349,12 @@ final class BaseCarbsStorage: CarbsStorage, Injectable {
         // Nightscout `_id` values are not UUIDs and are replaced.
         newItem.id = entry.id.flatMap(UUID.init(uuidString:)) ?? UUID()
         newItem.isFPU = false
+        newItem.isSuperBolus = entry.isSuperBolus
+        newItem.isReducedBolus = entry.isReducedBolus
+        debug(
+            .storage,
+            "saveCarbsToCoreData: carbs=\(entry.carbs) super=\(entry.isSuperBolus) reduced=\(entry.isReducedBolus) remote=\(areFetchedFromRemote) enteredBy=\(entry.enteredBy ?? "-")"
+        )
         newItem.isUploadedToNS = areFetchedFromRemote ? true : false
         newItem.isUploadedToHealth = false
         newItem.isUploadedToTidepool = false
