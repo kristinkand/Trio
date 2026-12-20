@@ -1064,7 +1064,9 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
         }
 
         do {
-            let new = try await readingsNightscoutLacks(glucose, nightscout: nightscout)
+            let lacking = try await readingsNightscoutLacks(glucose, nightscout: nightscout)
+            let new = holdingForWatchCopy(lacking)
+            let held = Set(lacking.map(\.id)).subtracting(new.map(\.id))
 
             // Upload in Batches of 100
             for chunk in new.chunks(ofCount: 100) {
@@ -1072,12 +1074,13 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
             }
 
             // If successful, update the isUploadedToNS property of the GlucoseStored objects
-            await updateGlucoseAsUploaded(glucose)
+            // held readings stay to upload: the next round checks Nightscout for the watch's copy again
+            await updateGlucoseAsUploaded(glucose.filter { !held.contains($0.id) })
 
             info(.nightscout, "Uploaded \(new.count) glucose values" + (
-                new.count < glucose.count ?
-                    ", \(glucose.count - new.count) already in Nightscout from the watch" : ""
-            ))
+                lacking.count < glucose.count ?
+                    ", \(glucose.count - lacking.count) already in Nightscout from the watch" : ""
+            ) + (held.isEmpty ? "" : ", \(held.count) waiting for the watch's copy"))
         } catch {
             warning(.nightscout, "Upload of \(glucose.count) glucose values failed", error: error)
         }
@@ -1095,6 +1098,19 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
             .map(\.dateString)
         return Self.readings(glucose, notIn: existing)
     }
+
+    /// c347: while the watch has the pump and uploads, a reading too young for the watch's copy to be in yet waits for
+    /// the next round, which checks Nightscout again. Uploaded first here, the watch's copy came seconds later and
+    /// Nightscout had the reading twice (fourth tester, 19 December, 16:00 and 16:55).
+    private func holdingForWatchCopy(_ readings: [BloodGlucose]) -> [BloodGlucose] {
+        guard settingsManager.settings.nightscoutUploadWatch, !UntetheredGate.state.session.isIdle else { return readings }
+        let now = Date()
+        return readings.filter { now.timeIntervalSince($0.dateString) >= Self.watchCopyWait }
+    }
+
+    /// How long a reading waits for the watch's copy: the watch uploads within about a minute of a reading when it can,
+    /// and each new reading starts a round of the phone's that uploads what's still missing.
+    static let watchCopyWait: TimeInterval = 4 * 60
 
     /// Nightscout has the reading when it has one this close: the watch's copy of a reading carries a timestamp a few
     /// seconds apart from the phone's, and readings are 5 minutes apart.
