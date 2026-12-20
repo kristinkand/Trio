@@ -59,6 +59,18 @@ import WatchKit
     /// The session loops on the phone's readings: when the first was taken since the watch's own last one. Shown on
     /// the first page and the status page, and warned about after 20 minutes.
     var readingsFromPhoneSince: Date?
+    /// c354: when the watch's uploads to Nightscout began failing (nil while they go through). After 10 minutes the
+    /// status page and the minimal screen say so: followers see nothing new meanwhile.
+    var nightscoutFailingSince: Date?
+    /// c354: the one retry a minute after a failed upload, and which upload it belongs to.
+    @ObservationIgnored var nightscoutRetry: Task<Void, Never>?
+    @ObservationIgnored var nightscoutUploadCount = 0
+    /// How long the uploads may fail before the watch shows it.
+    static let nightscoutNoteAfter: TimeInterval = 10 * 60
+    func nightscoutNoteSince(now: Date) -> Date? {
+        guard isActive, let since = nightscoutFailingSince, now.timeIntervalSince(since) >= Self.nightscoutNoteAfter else { return nil }
+        return since
+    }
     /// What the log last said about Start by Itself, so it says it again when it changes.
     @ObservationIgnored var loggedFallbackSetting: Bool?
     /// The phone's newest reading when the looks found nobody at the pod: while it stays the newest, the outage's next

@@ -267,8 +267,24 @@ extension UntetheredWatchManager {
     /// With the phone out of reach, the readings and the loop's status go to Nightscout from the watch
     /// (`UntetheredNightscoutUploader`); with the phone in reach it uploads what the watch streams to it, as before. A
     /// status that went up is noted in the history, so the phone doesn't upload that loop again after the hand-back.
-    @MainActor func uploadToNightscout(_ loop: (determination: Determination, enactedAt: Date?, iob: IOBEntry?)?, grant: UntetheredGrant) async {
-        guard !WCSession.default.isReachable, await UntetheredNightscoutUploader.shared.isConfigured else { return }
+    @MainActor func uploadToNightscout(
+        _ loop: (determination: Determination, enactedAt: Date?, iob: IOBEntry?)?,
+        grant: UntetheredGrant,
+        isRetry: Bool = false
+    ) async {
+        guard !WCSession.default.isReachable, await UntetheredNightscoutUploader.shared.isConfigured else {
+            // the phone uploads while it is in reach: nothing of the watch's is failing then
+            nightscoutRetry?.cancel()
+            nightscoutRetry = nil
+            nightscoutFailingSince = nil
+            return
+        }
+        if !isRetry {
+            nightscoutRetry?.cancel()
+            nightscoutRetry = nil
+        }
+        nightscoutUploadCount += 1
+        let upload = nightscoutUploadCount
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
         // c308: the watch's battery in its own status too, while the phone's setting for it is on
         var battery: (percent: Int, charging: Bool, at: Date)?
@@ -328,12 +344,35 @@ extension UntetheredWatchManager {
                 epoch: data.session.epoch
             )
         }
+        // c354, 20 December (#317): four uploads in a row failed at the edge of the home Wi-Fi, each waiting 5 minutes
+        // for the next loop, and followers saw nothing for 15 minutes. A failed upload is tried once more a minute
+        // later (one try: no radio spent while nothing gets through), and after 10 minutes the watch says so.
+        var retryNote = ""
+        if let failure = outcome.failure, failure != "not set up" {
+            if nightscoutFailingSince == nil { nightscoutFailingSince = now }
+            if !isRetry {
+                retryNote = ", again in 60 s"
+                nightscoutRetry = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 60 * 1_000_000_000)
+                    guard let self, !Task.isCancelled, self.isActive, self.nightscoutUploadCount == upload else { return }
+                    self.nightscoutRetry = nil
+                    await self.uploadToNightscout(loop, grant: grant, isRetry: true)
+                }
+            }
+        } else if outcome.failure == nil {
+            if let since = nightscoutFailingSince {
+                let minutes = Int(now.timeIntervalSince(since) / 60)
+                Task { await WatchLogger.shared.log("⌚️ Nightscout: reached again after \(minutes) min of failed uploads", force: true) }
+            }
+            nightscoutFailingSince = nil
+        }
         guard outcome.entries > 0 || outcome.statusUploaded || outcome.treatments > 0 || outcome.failure != nil else { return }
         let what = "\(outcome.entries) reading(s)" + (outcome.statusUploaded ? ", the loop's status" : "")
             + (outcome.treatments > 0 ? ", \(outcome.treatments) treatment(s)" : "")
         let network = WatchNetworkPath.summary
-        let line = outcome.failure.map { "⌚️ Nightscout: upload failed (\($0)) after \(what) · \(network)" }
-            ?? "⌚️ Nightscout: uploaded \(what) · \(network)"
+        let attempt = isRetry ? " (retry)" : ""
+        let line = outcome.failure.map { "⌚️ Nightscout: upload\(attempt) failed (\($0)) after \(what) · \(network)\(retryNote)" }
+            ?? "⌚️ Nightscout: uploaded\(attempt) \(what) · \(network)"
         Task { await WatchLogger.shared.log(line, force: true) }
     }
 
