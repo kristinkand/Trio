@@ -3376,7 +3376,7 @@ extension UntetheredPhoneManager {
         let context = CoreDataStack.shared.newTaskContext()
         let families: [String: String] = await context.perform {
             let request: NSFetchRequest<CarbEntryStored> = CarbEntryStored.fetchRequest()
-            request.predicate = NSPredicate(format: "id IN %@", ids)
+            request.predicate = NSPredicate(format: "id IN %@", ids as NSArray)
             let stored = (try? context.fetch(request)) ?? []
             return Dictionary(
                 stored.compactMap { entry -> (String, String)? in
