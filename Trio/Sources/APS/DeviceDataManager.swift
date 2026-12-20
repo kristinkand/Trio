@@ -660,8 +660,12 @@ extension BaseDeviceDataManager: PumpManagerDelegate {
         at _: Date
     ) async throws -> (newValue: ReservoirValue, lastValue: ReservoirValue?, areStoredValuesContinuous: Bool) {
         debug(.pump, "Reservoir \(units) U")
-        broadcaster.notify(PumpReservoirObserver.self, on: processQueue) {
-            $0.pumpReservoirDidChange(Decimal(units))
+        // the delegate is called from any thread now; the broadcaster checks it is on processQueue (20 December: the
+        // pump simulator's reservoir reading ended Trio with that check on a Swift concurrency thread)
+        await processQueue.perform {
+            self.broadcaster.notify(PumpReservoirObserver.self, on: self.processQueue) {
+                $0.pumpReservoirDidChange(Decimal(units))
+            }
         }
 
         return (
