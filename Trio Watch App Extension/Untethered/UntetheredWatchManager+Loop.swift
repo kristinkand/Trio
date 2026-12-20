@@ -1504,9 +1504,9 @@ extension UntetheredWatchManager {
         runLoop(.treatment)
     }
 
-    /// c343: a meal changed from LoopFollow: carbs, fat, protein and time, under the same id and record key, so the
-    /// phone replaces its entry as for an edit on the watch. Fat or protein newly added get an `fpuID` for the
-    /// phone's carb equivalents.
+    /// c343: a meal changed from LoopFollow: carbs and time, under the same id and record key, so the phone replaces
+    /// its entry as for an edit on the watch. Meals with fat or protein, before or after, don't come here (c350: the
+    /// phone refuses those edits while the watch has the pump).
     func changeMeal(id: String, carbs: Decimal, fat: Decimal, protein: Decimal, at date: Date) {
         guard let old = data.carbs.first(where: { $0.id == id }) else { return }
         let entry = CarbsEntry(
