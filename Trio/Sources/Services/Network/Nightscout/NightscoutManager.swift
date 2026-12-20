@@ -5,6 +5,7 @@ import LoopKit
 import LoopKitUI
 import Swinject
 import UIKit
+import WatchConnectivity
 
 protocol NightscoutManager: GlucoseSource {
     func fetchGlucose(since date: Date) async -> [BloodGlucose]
@@ -1103,7 +1104,11 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
     /// the next round, which checks Nightscout again. Uploaded first here, the watch's copy came seconds later and
     /// Nightscout had the reading twice (fourth tester, 19 December, 16:00 and 16:55).
     private func holdingForWatchCopy(_ readings: [BloodGlucose]) -> [BloodGlucose] {
-        guard settingsManager.settings.nightscoutUploadWatch, !UntetheredGate.state.session.isIdle else { return readings }
+        // c350: the watch uploads only while it can't reach the phone (`uploadToNightscout`); in reach, nobody else
+        // uploads, and holding only made the reading 5 minutes late (code review, 20 December)
+        guard settingsManager.settings.nightscoutUploadWatch, !UntetheredGate.state.session.isIdle,
+              WCSession.isSupported(), !WCSession.default.isReachable
+        else { return readings }
         let now = Date()
         return readings.filter { now.timeIntervalSince($0.dateString) >= Self.watchCopyWait }
     }

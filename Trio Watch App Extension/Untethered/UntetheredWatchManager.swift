@@ -978,7 +978,6 @@ import WatchKit
         savePumpState()
     }
 
-    /// Reads the pump; nil when it doesn't answer.
     /// c346: `readPump`, but answers nil as soon as the session pump's Bluetooth says "unsupported" after `since`: such a
     /// read only waits for a Bluetooth that won't come. A read let go this way ends unheard.
     @MainActor
@@ -1005,6 +1004,7 @@ import WatchKit
         }
     }
 
+    /// Reads the pump; nil when it doesn't answer.
     func readPump(_ pump: PumpManager) async -> UntetheredPodStatus? {
         if let odometer = pump as? PumpDeliveryOdometer {
             let answered = await odometer.refreshDeliveredUnits()
