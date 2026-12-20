@@ -288,7 +288,7 @@ extension UntetheredWatchManager {
         let tdd = data.tddRows.filter { $0.date > Date().addingTimeInterval(-30 * 60) }.max(by: { $0.date < $1.date })?.total
         var recommendedBolus: Decimal?
         if loop != nil {
-            recommendedBolus = await recommendBolus(carbs: 0, useReducedBolus: false, useSuperBolus: false)
+            recommendedBolus = await recommendBolus(carbs: 0, useReducedBolus: false, useSuperBolus: false, forStatus: true)
         }
         let status = loop.flatMap { loop in
             try? UntetheredNightscout.deviceStatus(
@@ -757,7 +757,7 @@ extension UntetheredWatchManager {
     /// What the phone answers a watch's request with (`BaseWatchManager`, `requestBolusRecommendation`):
     /// a loop simulated with the entered carbs sets the safety floor, then the phone's bolus calculator runs
     /// on the watch's own determination, glucose and settings.
-    func recommendBolus(carbs: Int, useReducedBolus: Bool, useSuperBolus: Bool) async -> Decimal {
+    func recommendBolus(carbs: Int, useReducedBolus: Bool, useSuperBolus: Bool, forStatus: Bool = false) async -> Decimal {
         guard let grant = data.grant, let pump = pumpManager else { return 0 }
         let now = Date()
         let settings = grant.bolusCalculator
@@ -824,9 +824,20 @@ extension UntetheredWatchManager {
         )
         // as `APSManager.roundBolus`: the pump's increment, never above max bolus
         let maxBolus = Decimal(pump.roundToSupportedBolusVolume(units: grant.pumpSettings.maxBolus.nearestDouble))
-        return BolusCalculator.calculate(input) {
+        let result = BolusCalculator.calculate(input) {
             min(Decimal(pump.roundToSupportedBolusVolume(units: $0.nearestDouble)), maxBolus)
-        }.insulinCalculated
+        }
+        // c349: the watch's recommendation in the log as the phone's calculator writes it, both ways, to compare
+        // (second tester, 19 December: the watch's 1.5, 1.45 and 1.25 U had no breakdown in the log)
+        func r(_ value: Decimal?) -> String {
+            value.map { String(format: "%.2f", NSDecimalNumber(decimal: $0).doubleValue) } ?? "–"
+        }
+        let orefPart = result.orefWholeCalc.map { whole in
+            " | oref: eventual \(r(result.orefEventualBG)) (correction \(r(result.orefCorrectionInsulin)) U, new carbs \(r(result.orefNewCarbsInsulin)) U), whole \(r(whole)) U → \(r(result.orefInsulinCalculated)) U"
+        } ?? " | oref: no eventual BG"
+        let line = "⌚️ Untethered calculator (\(forStatus ? "loop status" : "asked on the watch")): \(carbs) g, BG \(input.currentBG) (target diff \(r(result.targetDifference)) → \(r(result.targetDifferenceInsulin)) U, 15 min \(r(result.fifteenMinutesInsulin)) U), COB \(r(result.wholeCob)) g → \(r(result.wholeCobInsulin)) U, IOB \(r(result.iobInsulinReduction)) U, whole \(r(result.classicWholeCalc)) U → \(r(result.classicInsulinCalculated)) U\(orefPart); minPredBG \(input.minPredBG), super \(r(result.superBolusInsulin)) U, used: \(result.usedOrefPrediction ? "oref" : "calculator") → \(r(result.insulinCalculated)) U"
+        Task { await WatchLogger.shared.log(line, force: true) }
+        return result.insulinCalculated
     }
 }
 
