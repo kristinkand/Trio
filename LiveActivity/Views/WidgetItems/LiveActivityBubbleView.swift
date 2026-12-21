@@ -37,10 +37,10 @@ struct LiveActivityBubbleView: View {
                 .rotationEffect(.degrees(context.state.detailedViewState.rotationDegrees))
                 .scaleEffect(0.65)
 
-            Text(context.state.bg)
+            Text(context.state.shownBG)
                 .font(.system(size: 24, weight: .bold, design: .rounded))
-                .foregroundStyle(context.isStale ? .secondary : glucoseColor)
-                .strikethrough(context.isStale, pattern: .solid, color: .red.opacity(0.6))
+                .foregroundStyle(context.isStale || context.state.isUnsure ? .secondary : glucoseColor)
+                .strikethrough(context.isStale && !context.state.isUnsure, pattern: .solid, color: .red.opacity(0.6))
                 .minimumScaleFactor(0.5)
                 .lineLimit(1)
         }

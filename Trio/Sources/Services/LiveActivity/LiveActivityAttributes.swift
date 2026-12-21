@@ -53,6 +53,13 @@ struct LiveActivityAttributes: ActivityAttributes {
 
         /// The Boost phase and dose when Boost is active; nil otherwise.
         var boost: BoostLine?
+        /// c363, 21 December (third tester): the sensor's newest reading marked unreliable, in the user's unit, when
+        /// it's newer than the last reliable one and "Show Unreliable Sensor Readings" is on. Shown in the reading's
+        /// place, greyed with a ⚠︎ and no trend arrow, as on Home; never used for dosing.
+        var unsureBG: String? = nil
+        /// What the Live Activity shows as the reading.
+        var shownBG: String { unsureBG.map { "⚠︎\u{2009}\($0)" } ?? bg }
+        var isUnsure: Bool { unsureBG != nil }
     }
 
     /// Boost's meal phase and dose, as the AAPS Boost meal widget words them.
