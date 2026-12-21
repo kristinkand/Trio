@@ -194,6 +194,11 @@ import WatchKit
     /// window; the next waits until the phone answered for the last, or this long at most.
     private static let batchesPerBurst = 1
     private static let burstTimeout: TimeInterval = 30
+    /// c361, 20 December (third tester): with the phone in and out of reach and the sensor link held, 400 records
+    /// went 40 at a time and the phone was hours behind, so its audit counted the session's insulin as one big
+    /// entry. With a backlog this large, a queued transfer carries three messages' worth, and a clear window with
+    /// the phone in reach sends two batches at once.
+    private static let backlogRecords = 3 * recordsPerMessage
     /// After a batch failed with the phone in reach: no tight loop of sends that keep failing.
     private static let retryDelay: TimeInterval = 15
     @ObservationIgnored private var streamTimer: Timer?
@@ -1927,7 +1932,9 @@ import WatchKit
                 scheduleStream(at: clear)
                 return
             }
-            sending = Array(batches.prefix(paced ? Self.batchesPerBurst : Self.batchesPerBurstFree))
+            let backlog = batches.reduce(0) { $0 + $1.records.count }
+            let pacedBurst = backlog >= Self.backlogRecords ? 2 : Self.batchesPerBurst
+            sending = Array(batches.prefix(paced ? pacedBurst : Self.batchesPerBurstFree))
             burstCount += 1
             burst = (burstCount, Date(), sending.count, false)
             scheduleStream(at: Date().addingTimeInterval(Self.burstTimeout))
@@ -1986,8 +1993,10 @@ import WatchKit
         var records = (store.data.pending[epoch] ?? [:]).values
             .filter { unsent.contains($0.id) }
             .sorted { $0.date < $1.date }
-        // the newest loop always goes: with more than one message's worth, the oldest wait
-        if records.count > Self.recordsPerMessage { records = Array(records.suffix(Self.recordsPerMessage)) }
+        // the newest loop always goes: with more than one message's worth, the oldest wait; a large backlog goes three
+        // messages' worth at a time (c361), as a queued transfer isn't held to an interactive message's size
+        let perTransfer = records.count >= Self.backlogRecords ? Self.backlogRecords : Self.recordsPerMessage
+        if records.count > perTransfer { records = Array(records.suffix(perTransfer)) }
         guard !records.isEmpty else {
             logBackgroundSkip("no unsent record in this session")
             return false
