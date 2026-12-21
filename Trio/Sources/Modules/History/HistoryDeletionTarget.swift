@@ -42,7 +42,7 @@ extension History {
             case let .insulin(pumpEvent) where pumpEvent.isPodCountedInsulin:
                 let amount = (pumpEvent.bolus?.amount?.decimalValue ?? 0).formatted(.insulin)
                 return String(
-                    localized: "The pod delivered these \(amount) U. Deleting them removes them from IOB.",
+                    localized: "The pod really delivered these \(amount) U, but the records that explain them haven't reached the iPhone yet. Deleting this entry removes \(amount) U from IOB, and Trio may then dose too much. It goes away by itself once the records are in.",
                     comment: "Alert message for deleting the audit's entry of pod-counted insulin"
                 )
             case let .insulin(pumpEvent):
