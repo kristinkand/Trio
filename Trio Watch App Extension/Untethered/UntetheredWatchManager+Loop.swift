@@ -112,7 +112,7 @@ extension UntetheredWatchManager {
             let now = Date()
             self.store.trim(now: now)
             // the loop as the phone gets it, for the watch's own Nightscout upload
-            var forNightscout: (determination: Determination, enactedAt: Date?)?
+            var forNightscout: (determination: Determination, enactedAt: Date?, iob: IOBEntry?)?
             var loopFailure: String?
             do {
                 // as `APSManager.determineBasal`: three readings in the last hour, the newest at most 12 minutes old
@@ -125,9 +125,9 @@ extension UntetheredWatchManager {
                 if enacts { self.calculateTDD(pump: pump, grant: grant, now: now) }
                 let previousAutosens = self.store.data.autosens?.timestamp
                 let inputs = self.loopInputs(pump: pump, grant: grant, now: now)
-                guard let result = try await Task.detached(operation: { try UntetheredAlgorithm.determine(inputs) }).value
+                guard let result = try await Task.detached(operation: { try UntetheredAlgorithm.determineWithIOB(inputs) }).value
                 else { throw UntetheredWatchError.noDetermination }
-                let (determination, autosens) = result
+                let (determination, autosens, iob) = result
                 if let autosens, let timestamp = autosens.timestamp, timestamp != previousAutosens {
                     // the phone continues from it after the hand-back
                     self.store.record(
@@ -155,10 +155,10 @@ extension UntetheredWatchManager {
                         recorded.duration = Decimal(kept.minutesLeft)
                     }
                     self.store.record(
-                        UntetheredRecord(key: key, date: now, kind: .determination(recorded, enactedAt: enactedAt)),
+                        UntetheredRecord(key: key, date: now, kind: .determination(recorded, enactedAt: enactedAt, iob: iob)),
                         epoch: epoch
                     )
-                    forNightscout = (recorded, enactedAt)
+                    forNightscout = (recorded, enactedAt, iob)
                 }
                 func looped() {
                     self.store.update {
@@ -249,6 +249,10 @@ extension UntetheredWatchManager {
             if !self.loopHoldExpired, self.isActive {
                 await self.uploadToNightscout(forNightscout, grant: grant)
             }
+            // c356, 20 December (fourth tester): in watch mode nothing sent the battery regularly, only events outside
+            // it (a reading of the reader, the app coming to the front), so Nightscout had no watch battery from 6:00
+            // until the watch was put on at 9:45. Each loop checks; it still goes only when it changed or every 30 min.
+            if self.isActive { WatchState.shared.reportBatteryIfChanged() }
             // EJM0's idea (EJM0/Trio a418bdc): nothing more goes to the pod this wake, so its link drops now instead of
             // idling through OmnipodKit's 4 s hold, past the ~10 s of Bluetooth watchOS gives a background wake
             if enacts, WKApplication.shared().applicationState != .active, !self.isKeptAwake {
@@ -264,7 +268,7 @@ extension UntetheredWatchManager {
     /// (`UntetheredNightscoutUploader`); with the phone in reach it uploads what the watch streams to it, as before. A
     /// status that went up is noted in the history, so the phone doesn't upload that loop again after the hand-back.
     @MainActor func uploadToNightscout(
-        _ loop: (determination: Determination, enactedAt: Date?)?,
+        _ loop: (determination: Determination, enactedAt: Date?, iob: IOBEntry?)?,
         grant: UntetheredGrant,
         isRetry: Bool = false
     ) async {
@@ -310,6 +314,7 @@ extension UntetheredWatchManager {
             try? UntetheredNightscout.deviceStatus(
                 determination: loop.determination,
                 enactedAt: loop.enactedAt,
+                iob: loop.iob,
                 automates: grant.dosingMode.automation != .off,
                 units: grant.units,
                 bolusIncrement: grant.preferences.bolusIncrement,
@@ -1461,12 +1466,16 @@ extension UntetheredWatchManager {
     private static let remoteIOBMaxAge: TimeInterval = 15 * 60
     private static let handledRemoteKey = "untethered.handledRemoteTreatments"
 
-    /// Remembered across relaunches for as long as a command can be acted on: the queued copy may wake a new process.
+    /// Remembered across relaunches for a day: the queued copy may wake a new process, and comes when the phone is back.
+    /// c357, 20 December (fourth tester): a temp target set straight from LoopFollow at 13:18 came again through the
+    /// iPhone 22 minutes later, after the 20 minutes it was remembered for, and was refused as too old with a
+    /// "Remote Command Refused" notification while it ran. Now a late copy is dropped silently.
+    private static let handledRemoteKept: TimeInterval = 24 * 60 * 60
     private static func claimRemoteTreatment(_ id: UUID) -> Bool {
         let defaults = UserDefaults.standard
         let now = Date().timeIntervalSince1970
         var handled = (defaults.dictionary(forKey: handledRemoteKey) as? [String: Double] ?? [:])
-            .filter { now - $0.value < UntetheredRemoteTreatment.window * 2 }
+            .filter { now - $0.value < handledRemoteKept }
         guard handled[id.uuidString] == nil else { return false }
         handled[id.uuidString] = now
         defaults.set(handled, forKey: handledRemoteKey)
@@ -3394,6 +3403,7 @@ extension UntetheredWatchManager {
         }
         state.lastWatchStateUpdate = Date().timeIntervalSince1970
         guard inFront else {
+            state.saveComplicationSnapshotFromWatchMode()
             // this fork's complication store takes the units and range; the target stays as last given
             UntetheredComplicationStore.update(
                 from: state,
@@ -3453,6 +3463,7 @@ extension UntetheredWatchManager {
         }
         state.maxBolus = grant.maxBolus
         state.maxCarbs = grant.maxCarbs
+        state.saveComplicationSnapshotFromWatchMode()
         UntetheredComplicationStore.update(
             from: state,
             isMmol: units != .mgdL,
