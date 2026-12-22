@@ -101,6 +101,26 @@ struct UntetheredPodReading: Codable, Equatable {
     let units: Double
 }
 
+/// c368: which of the iPhone's glucose reading alarms run while watch mode is on (`GlucoseAlertCoordinator`). Here, in
+/// the models, so its test runs in GitHub Actions (`AlgorithmPackage`).
+enum UntetheredPhoneAlarms {
+    enum Scope: Equatable {
+        case all
+        /// The watch has the pump and is heard from: it raises the others itself.
+        case urgentLowOnly
+    }
+
+    /// A watch not heard from for this long may be dead or stuck: the phone raises all its reading alarms again.
+    static let watchQuietForPhoneAlarms: TimeInterval = 15 * 60
+
+    /// Dan's review (22 December), finding 7: never urgent low, and none of them once the watch has gone quiet.
+    static func phoneReadingAlarms(watchHasPump: Bool, watchLastHeard: Date?, now: Date) -> Scope {
+        guard watchHasPump, let heard = watchLastHeard, now.timeIntervalSince(heard) < watchQuietForPhoneAlarms
+        else { return .all }
+        return .urgentLowOnly
+    }
+}
+
 /// c366: the pod's total when the phone let go of it for a session.
 struct UntetheredCommitStatus: Codable, Equatable {
     let epoch: Int
