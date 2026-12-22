@@ -766,6 +766,18 @@ import Testing
         #expect(foreign.phone(.tick, now: t0 + wait + 1) == [.takePump])
     }
 
+    @Test("audit: a bolus in the records still running at the take-back is known (c368)") func bolusRunningAtTakeBack() {
+        // Omnipod: 1.5 U per minute, so 3 U takes 2 minutes
+        let rate = 1.5 / 60
+        let bolus = PumpHistoryEvent(id: "b", type: .bolus, timestamp: t0, amount: 3)
+        #expect(UntetheredAudit.bolusRunning(at: t0 + 60, in: [bolus], bolusDeliveryRate: rate))
+        #expect(!UntetheredAudit.bolusRunning(at: t0 + 121, in: [bolus], bolusDeliveryRate: rate))
+        #expect(!UntetheredAudit.bolusRunning(at: t0 - 1, in: [bolus], bolusDeliveryRate: rate), "not yet started")
+        let external = PumpHistoryEvent(id: "e", type: .bolus, timestamp: t0, amount: 3, isExternal: true)
+        #expect(!UntetheredAudit.bolusRunning(at: t0 + 60, in: [external], bolusDeliveryRate: rate))
+        #expect(!UntetheredAudit.bolusRunning(at: t0 + 60, in: [], bolusDeliveryRate: rate), "none in the records: its rest is booked")
+    }
+
     @Test("audit: an older session's commit reading never starts a later audit (c366)") func staleCommitReading() {
         var state = UntetheredPhoneState()
         _ = state.session.phone(.start(grant()), now: t0)

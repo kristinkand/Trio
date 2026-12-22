@@ -200,10 +200,13 @@ final class GlucoseAlertCoordinator: Injectable {
         // While the Apple Watch has the pump it raises low, urgent low and high from its own readings, which reach the
         // phone late or not at all: the phone's reading alarms pause instead of coming twice or on stale values. After
         // Elias Maurer's Watch Loop (EJM0/Trio feat/watch-loop-4/5). Forecast and carbs-required alarms go on.
-        guard UntetheredGate.state.session.isIdle else {
-            retractReadingDrivenFiringAlarms()
-            return
-        }
+        // c368 (Dan's review, 22 December, finding 7): never urgent low, and none of them once the watch has gone
+        // quiet. A dead or stuck watch raises nothing, and the phone may still have readings of its own.
+        let scope = Self.phoneReadingAlarms(
+            watchHasPump: !UntetheredGate.state.session.isIdle,
+            watchLastHeard: WatchAppPresence.lastHeard,
+            now: Date()
+        )
         guard effectiveTrioAlertsEnabled else {
             retractReadingDrivenFiringAlarms()
             return
@@ -224,9 +227,26 @@ final class GlucoseAlertCoordinator: Injectable {
                 rateMgDLPer5Minutes: rate,
                 snapshot: snapshot,
                 configuration: configuration,
-                now: now
+                now: now,
+                urgentLowOnly: scope == .urgentLowOnly
             )
         }
+    }
+
+    /// c368: which of the phone's reading alarms run.
+    enum PhoneReadingAlarms: Equatable {
+        case all
+        /// The watch has the pump and is heard from: it raises the others itself.
+        case urgentLowOnly
+    }
+
+    /// c368: a watch not heard from for this long may be dead or stuck: the phone raises all its reading alarms again.
+    static let watchQuietForPhoneAlarms: TimeInterval = 15 * 60
+
+    static func phoneReadingAlarms(watchHasPump: Bool, watchLastHeard: Date?, now: Date) -> PhoneReadingAlarms {
+        guard watchHasPump, let heard = watchLastHeard, now.timeIntervalSince(heard) < watchQuietForPhoneAlarms
+        else { return .all }
+        return .urgentLowOnly
     }
 
     private func applyReadingBasedEvaluation(
@@ -234,7 +254,8 @@ final class GlucoseAlertCoordinator: Injectable {
         rateMgDLPer5Minutes: Decimal?,
         snapshot: [GlucoseAlert],
         configuration: GlucoseAlertConfiguration,
-        now: Date
+        now: Date,
+        urgentLowOnly: Bool = false
     ) {
         dispatchPrecondition(condition: .onQueue(evaluationQueue))
         // Iterate in type priority order so we can suppress lesser low-family
@@ -248,6 +269,11 @@ final class GlucoseAlertCoordinator: Injectable {
         var lowFiring = false
         var highFiring = false
         for alarm in sorted where alarm.type.isReadingDriven {
+            // c368: the watch raises these itself while it has the pump and is heard from
+            if urgentLowOnly, alarm.type != .urgentLow {
+                retractIfFiring(alarm)
+                continue
+            }
             if alarm.type == .low, urgentLowFiring {
                 retractIfFiring(alarm)
                 continue
