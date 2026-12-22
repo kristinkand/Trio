@@ -257,14 +257,4 @@ import Testing
 
         #expect(result.isEmpty)
     }
-
-    @Test("watch mode: the phone keeps urgent low, and all its alarms once the watch is quiet (c368)")
-    func phoneAlarmsInWatchMode() {
-        let now = Date()
-        typealias C = GlucoseAlertCoordinator
-        #expect(C.phoneReadingAlarms(watchHasPump: false, watchLastHeard: now, now: now) == .all)
-        #expect(C.phoneReadingAlarms(watchHasPump: true, watchLastHeard: now - 60, now: now) == .urgentLowOnly)
-        #expect(C.phoneReadingAlarms(watchHasPump: true, watchLastHeard: now - 15 * 60, now: now) == .all)
-        #expect(C.phoneReadingAlarms(watchHasPump: true, watchLastHeard: nil, now: now) == .all)
-    }
 }

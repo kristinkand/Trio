@@ -202,7 +202,7 @@ final class GlucoseAlertCoordinator: Injectable {
         // Elias Maurer's Watch Loop (EJM0/Trio feat/watch-loop-4/5). Forecast and carbs-required alarms go on.
         // c368 (Dan's review, 22 December, finding 7): never urgent low, and none of them once the watch has gone
         // quiet. A dead or stuck watch raises nothing, and the phone may still have readings of its own.
-        let scope = Self.phoneReadingAlarms(
+        let scope = UntetheredPhoneAlarms.phoneReadingAlarms(
             watchHasPump: !UntetheredGate.state.session.isIdle,
             watchLastHeard: WatchAppPresence.lastHeard,
             now: Date()
@@ -231,22 +231,6 @@ final class GlucoseAlertCoordinator: Injectable {
                 urgentLowOnly: scope == .urgentLowOnly
             )
         }
-    }
-
-    /// c368: which of the phone's reading alarms run.
-    enum PhoneReadingAlarms: Equatable {
-        case all
-        /// The watch has the pump and is heard from: it raises the others itself.
-        case urgentLowOnly
-    }
-
-    /// c368: a watch not heard from for this long may be dead or stuck: the phone raises all its reading alarms again.
-    static let watchQuietForPhoneAlarms: TimeInterval = 15 * 60
-
-    static func phoneReadingAlarms(watchHasPump: Bool, watchLastHeard: Date?, now: Date) -> PhoneReadingAlarms {
-        guard watchHasPump, let heard = watchLastHeard, now.timeIntervalSince(heard) < watchQuietForPhoneAlarms
-        else { return .all }
-        return .urgentLowOnly
     }
 
     private func applyReadingBasedEvaluation(

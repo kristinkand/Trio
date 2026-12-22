@@ -766,6 +766,16 @@ import Testing
         #expect(foreign.phone(.tick, now: t0 + wait + 1) == [.takePump])
     }
 
+    @Test("watch mode: the iPhone keeps urgent low, and all its alarms once the watch is quiet (c368)")
+    func phoneAlarmsInWatchMode() {
+        typealias A = UntetheredPhoneAlarms
+        #expect(A.phoneReadingAlarms(watchHasPump: false, watchLastHeard: t0, now: t0) == .all)
+        #expect(A.phoneReadingAlarms(watchHasPump: true, watchLastHeard: t0 - 60, now: t0) == .urgentLowOnly)
+        #expect(A.phoneReadingAlarms(watchHasPump: true, watchLastHeard: t0 - 14 * 60, now: t0) == .urgentLowOnly)
+        #expect(A.phoneReadingAlarms(watchHasPump: true, watchLastHeard: t0 - 15 * 60, now: t0) == .all, "quiet 15 min")
+        #expect(A.phoneReadingAlarms(watchHasPump: true, watchLastHeard: nil, now: t0) == .all, "never heard")
+    }
+
     @Test("audit: a bolus in the records still running at the take-back is known (c368)") func bolusRunningAtTakeBack() {
         // Omnipod: 1.5 U per minute, so 3 U takes 2 minutes
         let rate = 1.5 / 60
