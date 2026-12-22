@@ -2882,7 +2882,13 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
             if !pending.isEmpty {
                 UntetheredGate.update { $0.watchPendingDoses[epoch, default: []].formUnion(pending) }
             }
-            try await pumpHistoryStorage.storePumpEvents(events, replacePendingEvents: false)
+            // c367: under the pod's ID, as the watch uploads it to Nightscout
+            try await pumpHistoryStorage.storePumpEvents(
+                events,
+                replacePendingEvents: false,
+                coveredSince: nil,
+                idFromSyncIdentifier: true
+            )
             let final = doses.filter { !$0.mutable }.map(\.id)
             if !final.isEmpty {
                 UntetheredGate.update { $0.watchPendingDoses[epoch]?.subtract(final) }
@@ -2900,7 +2906,13 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
             if let pendingDose, event.dose?.isMutable == true {
                 UntetheredGate.update { $0.watchPendingDoses[epoch, default: []].insert(pendingDose) }
             }
-            try await pumpHistoryStorage.storePumpEvents([event], replacePendingEvents: false)
+            // c367: under the pod's ID, as the watch uploads it to Nightscout
+            try await pumpHistoryStorage.storePumpEvents(
+                [event],
+                replacePendingEvents: false,
+                coveredSince: nil,
+                idFromSyncIdentifier: true
+            )
             if let pendingDose, event.dose?.isMutable != true {
                 UntetheredGate.update { $0.watchPendingDoses[epoch]?.remove(pendingDose) }
             }
