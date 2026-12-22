@@ -25,6 +25,22 @@ struct UntetheredPhoneState: Codable, Equatable {
     /// The pod's total at the phone's last loop, checked at the next one after a gap.
     var podReading: UntetheredPodReading?
     var lastError: String?
+    /// c366: the pod's total as the phone let go of it at a start's commit. The audit counts from it when the watch's
+    /// own start reading never came, as after a start that got no answer (Dan's review, 22 December, finding 4).
+    /// Optional so older saved states load.
+    var commitStatus: UntetheredCommitStatus?
+
+    /// Where the return's audit counts from, and since when a silent watch's booking stands under an epoch of its own.
+    /// c366: without the watch's start reading, from the pod's total at this session's own commit, under its own
+    /// number; never for a check after another controller used the pod, which keeps the epoch of a session already
+    /// over and would count from that session's commit (second review of c366).
+    func auditStart() -> (status: UntetheredPodStatus, provisionalSince: Date?)? {
+        if let start = session.startStatus { return (start, session.unknownWatchSince) }
+        guard session.checkingForeignSession != true, let commit = commitStatus, commit.epoch == session.epoch,
+              !session.isIdle || session.unknownWatchSince != nil
+        else { return nil }
+        return (commit.status, nil)
+    }
 
     var watchPendingDoseIdentifiers: Set<String> { watchPendingDoses.values.reduce(into: []) { $0.formUnion($1) } }
 
@@ -68,6 +84,7 @@ extension UntetheredPhoneState {
         spans = try container.decodeIfPresent([UntetheredSpan].self, forKey: .spans) ?? defaults.spans
         podReading = try container.decodeIfPresent(UntetheredPodReading.self, forKey: .podReading)
         lastError = try container.decodeIfPresent(String.self, forKey: .lastError)
+        commitStatus = try container.decodeIfPresent(UntetheredCommitStatus.self, forKey: .commitStatus)
     }
 }
 
@@ -76,4 +93,10 @@ struct UntetheredPodReading: Codable, Equatable {
     let pod: Date?
     let at: Date
     let units: Double
+}
+
+/// c366: the pod's total when the phone let go of it for a session.
+struct UntetheredCommitStatus: Codable, Equatable {
+    let epoch: Int
+    let status: UntetheredPodStatus
 }

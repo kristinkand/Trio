@@ -1479,6 +1479,11 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
                 deliver(message)
             case .commit:
                 var handover = await releasePump()
+                // c366: the audit's start should the watch's own start reading never come (finding 4)
+                if let reading = (apsManager.pumpManager as? PumpDeliveryOdometer)?.deliveredUnits {
+                    let status = UntetheredPodStatus(date: reading.at, deliveredUnits: reading.units, reservoir: nil)
+                    UntetheredGate.update { $0.commitStatus = UntetheredCommitStatus(epoch: epoch, status: status) }
+                }
                 // the deadline the session set at the watch's answer, the same for both sides
                 handover.leaseExpiresAt = UntetheredGate.state.session.leaseExpiresAt
                 handover.committedAt = Date()
@@ -2473,11 +2478,15 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
     /// again once they are in, and only that second verdict is shown.
     @MainActor private func audit(_ odometer: PumpDeliveryOdometer) async {
         let session = state.session
-        guard let start = session.startStatus, let startUnits = start.deliveredUnits,
+        // c366: without the watch's start reading, from the pod's total as the phone let go of it (finding 4)
+        guard let auditStart = state.auditStart(), let startUnits = auditStart.status.deliveredUnits,
               let current = odometer.deliveredUnits
         else { return }
-        // after a silent watch, booked under an epoch of its own until the watch's records say what it delivered
-        let provisional = session.unknownWatchSince.map { Self.provisionalEpoch($0) }
+        let start = auditStart.status
+        // after a silent watch, booked under an epoch of its own until the watch's records say what it delivered.
+        // c366: not for a start that got no answer (counted from the commit reading): that session's number is known,
+        // its records are asked for under it (`.reconcile`), and the point is judged again once they are in.
+        let provisional = auditStart.provisionalSince.map { Self.provisionalEpoch($0) }
         let point = UntetheredAuditPoint(
             epoch: provisional ?? session.epoch,
             start: start.date,
