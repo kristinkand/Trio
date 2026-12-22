@@ -1843,10 +1843,11 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         )
     }
 
-    private func send(_ message: UntetheredMessage, epoch: Int, wakingWatch: Bool = false) {
+    /// - Returns: c370: whether an interactive copy went too (the watch app reachable).
+    @discardableResult private func send(_ message: UntetheredMessage, epoch: Int, wakingWatch: Bool = false) -> Bool {
         guard WCSession.isSupported(), WCSession.default.activationState == .activated,
               let payload = try? UntetheredEnvelope(epoch: epoch, message: message).payload()
-        else { return }
+        else { return false }
         let session = WCSession.default
 
         switch message {
@@ -1880,7 +1881,7 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
             }
         case .recordsStored:
             session.transferUserInfo(payload)
-            return
+            return false
         default: break
         }
         if case .prepare = message { pendingPrepare = (message, epoch) }
@@ -1903,7 +1904,7 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
                 DispatchQueue.main.async { self.retryPrepare(message, epoch: epoch, why: "not reachable") }
             }
             if case .commit = message { retryCommit(message, epoch: epoch) }
-            return
+            return false
         }
         let replyHandler: ([String: Any]) -> Void = { [weak self] reply in
             guard reply[UntetheredEnvelope.key] != nil else { return }
@@ -1924,6 +1925,7 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         for part in UntetheredChunks.split(payload) ?? [payload] {
             session.sendMessage(part, replyHandler: replyHandler, errorHandler: errorHandler)
         }
+        return true
     }
 
     // MARK: - Remote commands
@@ -1955,7 +1957,13 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         case refused(String)
         /// Nothing heard within `remoteTreatmentWait`: the watch may still act on it until the command is 10 minutes old.
         case noAnswer
+        /// c370: a command from the iPhone's screens the system couldn't hand to the watch at all.
+        case notSent(String)
     }
+
+    /// c370: commands from the iPhone's screens sent only queued (the watch app not reachable then), by id: a failed
+    /// transfer of one is answered at once. Main queue only.
+    private var phoneCommandsQueuedOnly: Set<UUID> = []
 
     /// Keyed by the treatment's id: the first answer ends the wait (`forwardRemoteTreatment`), one after it goes to
     /// `late`. Main queue only.
@@ -1990,6 +1998,7 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         id: UUID,
         summary: String,
         wakingWatch: Bool = false,
+        fromPhoneScreen: Bool = false,
         late: @escaping (RemoteTreatmentAnswer) -> Void
     ) async -> RemoteTreatmentAnswer {
         guard state.session.phase == .active else {
@@ -2007,10 +2016,12 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
             try? await Task.sleep(nanoseconds: UInt64(UntetheredRemoteTreatment.window * 1_000_000_000))
             self.remoteTreatmentLate[id] = nil
             self.remoteTreatmentAnswered.remove(id)
+            self.phoneCommandsQueuedOnly.remove(id)
         }
         return await withCheckedContinuation { continuation in
             remoteTreatmentWaits[id] = continuation
-            send(message, epoch: epoch, wakingWatch: wakingWatch)
+            // c370: only queued copies went (no interactive one): their failure can be said at once
+            if !send(message, epoch: epoch, wakingWatch: wakingWatch), fromPhoneScreen { phoneCommandsQueuedOnly.insert(id) }
         }
     }
 
@@ -2029,6 +2040,7 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
             id: treatment.id,
             summary: "from the iPhone's screens: " + treatment.summary,
             wakingWatch: true,
+            fromPhoneScreen: true,
             late: { [summary = treatment.summary] in Self.notifyLateWatchAnswer($0, summary: summary) }
         )
         Self.notifyIfNotOnScreen(answer)
@@ -2041,6 +2053,7 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
             id: adjustment.id,
             summary: "from the iPhone's screens: " + adjustment.summary,
             wakingWatch: true,
+            fromPhoneScreen: true,
             late: { [summary = adjustment.summary] in Self.notifyLateWatchAnswer($0, summary: summary) }
         )
         Self.notifyIfNotOnScreen(answer)
@@ -2092,6 +2105,9 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         case let .refused(message):
             title = String(localized: "Not done on the Apple Watch: \(summary)")
             body = message
+        case let .notSent(message):
+            title = String(localized: "Not sent to the Apple Watch: \(summary)")
+            body = message
         case .noAnswer: return
         }
         info(.remote, "Untethered: late answer from the watch shown as a notice: \(title)")
@@ -2117,7 +2133,53 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
                 String(localized: "No Answer Yet"),
                 String(localized: "The Apple Watch hasn't answered yet. It may still carry this out within 2 minutes of sending; when it answers, a notice on this iPhone says whether it did. Check before trying again.")
             )
+        case let .notSent(message):
+            return (String(localized: "Not Sent to the Apple Watch"), message)
         }
+    }
+
+    /// c370 (second tester, 22 December): a queued copy the system couldn't deliver. Trio on the iPhone had been
+    /// updated while the watch had the pump, the watch app couldn't follow, and a 1.3 U bolus from the treatments
+    /// screen failed at once ("Watch app is not installed"); the screen said "No Answer Yet" 25 s later, and a bolus
+    /// was entered on the watch instead. Said at once now, for a command from the iPhone's screens that went only
+    /// queued. Commands from LoopFollow also reach the watch by their own push, so a failed copy of one says nothing.
+    /// A copy delivered (`error` nil) means the watch has it: its answer decides, and a failed other copy says nothing.
+    @MainActor func queuedTransferFinished(_ payload: [String: Any], error: Error?) {
+        // nothing waits: no decoding of every grant or batch the system delivers
+        guard !phoneCommandsQueuedOnly.isEmpty, let envelope = try? UntetheredEnvelope.decode(payload) else { return }
+        let id: UUID
+        switch envelope.message {
+        case let .remoteTreatment(treatment): id = treatment.id
+        case let .remoteAdjustment(adjustment): id = adjustment.id
+        default: return
+        }
+        guard let error else {
+            phoneCommandsQueuedOnly.remove(id)
+            return
+        }
+        guard phoneCommandsQueuedOnly.contains(id), !remoteTreatmentAnswered.contains(id),
+              remoteTreatmentWaits[id] != nil || remoteTreatmentLate[id] != nil
+        else { return }
+        // the other queued copy (the complication transfer, or the plain one) may still arrive: said only once every
+        // copy has failed
+        let stillOutstanding = WCSession.default.outstandingUserInfoTransfers.contains { transfer in
+            guard transfer.isTransferring, let other = try? UntetheredEnvelope.decode(transfer.userInfo) else { return false }
+            switch other.message {
+            case let .remoteTreatment(treatment): return treatment.id == id
+            case let .remoteAdjustment(adjustment): return adjustment.id == id
+            default: return false
+            }
+        }
+        guard !stillOutstanding else { return }
+        phoneCommandsQueuedOnly.remove(id)
+        warning(.remote, "Untethered: a command from the iPhone's screens couldn't be handed to the watch: \(error.localizedDescription)")
+        answerRemoteTreatment(id, .notSent(Self.notSentMessage(error)))
+    }
+
+    static func notSentMessage(_ error: Error) -> String {
+        String(
+            localized: "The iPhone couldn't pass this to the Apple Watch (\(error.localizedDescription)), so it wasn't carried out. Check the watch, and enter it there if it's still needed. If Trio was just updated on this iPhone, end watch mode on the watch so its app can update too."
+        )
     }
 
     @MainActor private func answerRemoteTreatment(_ id: UUID, _ answer: RemoteTreatmentAnswer) {
