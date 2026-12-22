@@ -252,7 +252,10 @@ extension UntetheredWatchManager {
             // c356, 20 December (fourth tester): in watch mode nothing sent the battery regularly, only events outside
             // it (a reading of the reader, the app coming to the front), so Nightscout had no watch battery from 6:00
             // until the watch was put on at 9:45. Each loop checks; it still goes only when it changed or every 30 min.
-            if self.isActive { WatchState.shared.reportBatteryIfChanged() }
+            if self.isActive {
+                WatchState.shared.reportBatteryIfChanged()
+                self.noteChargerState()
+            }
             // EJM0's idea (EJM0/Trio a418bdc): nothing more goes to the pod this wake, so its link drops now instead of
             // idling through OmnipodKit's 4 s hold, past the ~10 s of Bluetooth watchOS gives a background wake
             if enacts, WKApplication.shared().applicationState != .active, !self.isKeptAwake {
@@ -272,7 +275,12 @@ extension UntetheredWatchManager {
         grant: UntetheredGrant,
         isRetry: Bool = false
     ) async {
-        guard !WCSession.default.isReachable, await UntetheredNightscoutUploader.shared.isConfigured else {
+        // c365, 21 December (fourth tester): the phone counted as reachable while it took none of the watch's records
+        // (its Trio updated, the watch app's install waiting: "Watch app is not installed"; or Trio held back while a
+        // game was in front), so nobody uploaded and LoopFollow waited. The watch uploads itself too once its oldest
+        // record has waited 10 minutes for the phone.
+        let phoneBehind = phoneBehindOnRecords()
+        guard !WCSession.default.isReachable || phoneBehind, await UntetheredNightscoutUploader.shared.isConfigured else {
             // the phone uploads while it is in reach: nothing of the watch's is failing then
             nightscoutRetry?.cancel()
             nightscoutRetry = nil
@@ -3818,5 +3826,22 @@ extension UntetheredWatchManager {
         default:
             device.play(.failure)
         }
+    }
+
+    /// c365: the phone hasn't taken the watch's records for this long, though it may count as reachable.
+    static let phoneBehindAfter: TimeInterval = 10 * 60
+
+    /// The oldest record the phone hasn't confirmed has waited `phoneBehindAfter` (logged once per stretch).
+    @MainActor func phoneBehindOnRecords(now: Date = Date()) -> Bool {
+        let oldest = store.data.pending.values.flatMap(\.values).map(\.date).min()
+        let behind = oldest.map { now.timeIntervalSince($0) >= Self.phoneBehindAfter } ?? false
+        if behind != phoneBehindLogged {
+            phoneBehindLogged = behind
+            let line = behind
+                ? "⌚️ Nightscout: the iPhone hasn't taken the records for \(Int(Self.phoneBehindAfter / 60)) min; the watch uploads too"
+                : "⌚️ Nightscout: the iPhone takes the records again"
+            Task { await WatchLogger.shared.log(line, force: true) }
+        }
+        return behind
     }
 }
