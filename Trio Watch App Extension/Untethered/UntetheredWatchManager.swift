@@ -105,6 +105,8 @@ import WatchKit
     /// When the sensor's link last came up (the running-temp skip and the Bluetooth hold go by it). The watchOS count
     /// itself goes by each pod connection, not by this (24 November, `freshPodLink`).
     @ObservationIgnored var sensorLinkUpAt: Date?
+    /// c366: a pod command was unconfirmed when this loop started; its SMB waits for the next loop.
+    @ObservationIgnored var smbHeldForUncertainDelivery = false
     /// The newest reading the watch took from the sensor itself in watch mode (`cgmManager(_:hasNew:)`), for the
     /// sensor details' "Watch BG": in watch mode the sensor's readings come through G7SensorKit, not the watch's reader.
     var ownSessionReadingDate: Date?
