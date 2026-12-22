@@ -29,6 +29,10 @@ struct UntetheredPhoneState: Codable, Equatable {
     /// own start reading never came, as after a start that got no answer (Dan's review, 22 December, finding 4).
     /// Optional so older saved states load.
     var commitStatus: UntetheredCommitStatus?
+    /// c368: the saved state before this one couldn't be decoded: the phone doesn't dose until it has asked the watch.
+    var unreadableCheckPending: Bool?
+    /// c368: when the pump return under way began, for its alerts after a relaunch.
+    var pumpReturnStartedAt: Date?
 
     /// Where the return's audit counts from, and since when a silent watch's booking stands under an epoch of its own.
     /// c366: without the watch's start reading, from the pod's total at this session's own commit, under its own
@@ -85,6 +89,8 @@ extension UntetheredPhoneState {
         podReading = try container.decodeIfPresent(UntetheredPodReading.self, forKey: .podReading)
         lastError = try container.decodeIfPresent(String.self, forKey: .lastError)
         commitStatus = try container.decodeIfPresent(UntetheredCommitStatus.self, forKey: .commitStatus)
+        unreadableCheckPending = try container.decodeIfPresent(Bool.self, forKey: .unreadableCheckPending)
+        pumpReturnStartedAt = try container.decodeIfPresent(Date.self, forKey: .pumpReturnStartedAt)
     }
 }
 

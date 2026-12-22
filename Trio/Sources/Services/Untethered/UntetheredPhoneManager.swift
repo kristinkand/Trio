@@ -58,8 +58,12 @@ enum UntetheredGate {
             let aside = url.appendingPathExtension("unreadable")
             try? FileManager.default.removeItem(at: aside)
             try? FileManager.default.moveItem(at: url, to: aside)
+            // c368 (Dan's review, 22 December, finding 8): a session may have been running. The phone doesn't dose
+            // until it has asked the watch (`checkAfterUnreadableState`); saved at once, so a relaunch still asks.
             cached = UntetheredPhoneState()
-            warning(.watch, "Untethered: saved state unreadable, kept aside: \(error)")
+            cached.unreadableCheckPending = true
+            if let data = try? JSONEncoder().encode(cached) { try? data.write(to: url, options: .atomic) }
+            warning(.watch, "Untethered: saved state unreadable, kept aside; no dosing until the watch is asked: \(error)")
         }
     }
 
@@ -95,7 +99,7 @@ enum UntetheredGate {
             loadIfNeeded()
             return (cached, self.locked)
         }
-        return !locked && state.session.isIdle && !state.pumpReturnPending
+        return !locked && state.unreadableCheckPending != true && state.session.isIdle && !state.pumpReturnPending
     }
 
     /// After a take-back, until the watch's records are in (at most 2 minutes): the iPhone's insulin on board lacks
@@ -327,6 +331,7 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
             if UntetheredGate.isLocked {
                 self.setError(String(localized: "Trio can't read its watch mode state until the iPhone is unlocked. The iPhone doesn't dose until then."))
             }
+            await self.checkAfterUnreadableState()
             if self.state.pumpReturnPending { await self.finishPumpReturn() }
             await self.uploadSpans()
             self.updateTimers()
@@ -357,8 +362,21 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         }
         updateTimers()
         publish()
+        await checkAfterUnreadableState()
         if state.pumpReturnPending { await finishPumpReturn() }
         noteBuildChange()
+    }
+
+    /// c368 (Dan's review, finding 8): after a saved state that couldn't be decoded, the watch is asked whether it
+    /// holds the pump, as for records of a session the phone never knew: it holds it (the phone takes on its session),
+    /// or not, or no answer comes (the phone takes the pump). The phone doesn't dose meanwhile.
+    /// The mark is cleared only once the session asks (`.starting`), so no moment lets the phone dose; a relaunch in
+    /// between asks again, which a session already asking ignores.
+    @MainActor private func checkAfterUnreadableState() async {
+        guard state.unreadableCheckPending == true, !UntetheredGate.isLocked else { return }
+        warning(.watch, "Untethered: saved state was unreadable; asking the watch whether it holds the pump")
+        await apply(.watchRecordsSeen(epoch: state.session.epoch + 1))
+        UntetheredGate.update { $0.unreadableCheckPending = nil }
     }
 
     /// The build the phone app last ran with its watch mode state readable.
@@ -1202,6 +1220,35 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         }
         debug(.watch, "Untethered: take-back, pod link up — telling the watch to stop")
         await apply(.forceTakeBack)
+    }
+
+    /// c368: when a take-back that can't reach the pod says so, on the iPhone, from the moment it started.
+    static let pumpReturnStuckAfter: [TimeInterval] = [10 * 60, 25 * 60, 40 * 60, 60 * 60]
+    private static func pumpReturnStuckID(_ index: Int) -> String { "untethered.pumpReturnStuck.\(index)" }
+
+    private func schedulePumpReturnStuckAlerts(from started: Date) {
+        let center = UNUserNotificationCenter.current()
+        for (index, after) in Self.pumpReturnStuckAfter.enumerated() {
+            let delay = started.addingTimeInterval(after).timeIntervalSinceNow
+            guard delay > 1 else { continue }
+            let content = UNMutableNotificationContent()
+            content.title = String(localized: "Not Looping")
+            content.body = String(
+                localized: "The iPhone has the pump back but can't reach the pod, so nothing doses. Keep the iPhone close to the pod and open Trio."
+            )
+            content.sound = .default
+            content.interruptionLevel = .timeSensitive
+            center.add(UNNotificationRequest(
+                identifier: Self.pumpReturnStuckID(index),
+                content: content,
+                trigger: UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
+            ))
+        }
+    }
+
+    private func cancelPumpReturnStuckAlerts() {
+        let ids = Self.pumpReturnStuckAfter.indices.map(Self.pumpReturnStuckID)
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
     }
 
     /// The phone took the pump back because the watch couldn't reach the pod.
@@ -2355,6 +2402,7 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
     @MainActor private func takePump(keepingPhoneDoses: Bool = false) {
         UntetheredGate.update {
             $0.pumpReturnPending = true
+            $0.pumpReturnStartedAt = Date()
             // the return's audit judges the session; the gap check starts over after it
             $0.podReading = nil
         }
@@ -2412,6 +2460,11 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         let started = Date()
         var attempts = 0
         var bannerShown = false
+        // c368 (Dan's review, 22 December, finding 6): a banner is seen only in the app, and the Not Looping series,
+        // armed again from a loop long past, skips the moments already gone. Booked ahead, so they come with the app
+        // in the background too; withdrawn once the pump answers or the return ends.
+        schedulePumpReturnStuckAlerts(from: state.pumpReturnStartedAt ?? started)
+        defer { cancelPumpReturnStuckAlerts() }
         while state.pumpReturnPending, !state.podEndedOnWatch, !podChanged(since: returningPod),
               await odometer.refreshDeliveredUnits() == false
         {
@@ -2434,6 +2487,7 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
             }
             try? await Task.sleep(nanoseconds: Self.pumpReadRetry)
         }
+        cancelPumpReturnStuckAlerts()
         if bannerShown { setError(nil) }
         control?.endTakeEscalation()
         // Second tester, 21 November: the pod was changed on the phone while it read the old one back; the reads, every
@@ -2558,13 +2612,15 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         // c366: not for a start that got no answer (counted from the commit reading): that session's number is known,
         // its records are asked for under it (`.reconcile`), and the point is judged again once they are in.
         let provisional = auditStart.provisionalSince.map { Self.provisionalEpoch($0) }
-        let point = UntetheredAuditPoint(
+        var point = UntetheredAuditPoint(
             epoch: provisional ?? session.epoch,
             start: start.date,
             startUnits: startUnits,
             end: current.at,
             endUnits: current.units
         )
+        // c368: read with the pod's counter, at the end; a later verdict uses this one
+        point.untrackedRest = odometer.untrackedBolusRemaining
         await judge(point, historyComplete: provisional == nil && state.applied[session.epoch] == nil)
     }
 
@@ -2575,16 +2631,15 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         let provisional = Self.provisionalEpoch(since)
         guard let point = state.audit, point.epoch == provisional else { return }
         await removeGap(epoch: provisional)
-        await judge(
-            UntetheredAuditPoint(
-                epoch: epoch,
-                start: point.start,
-                startUnits: point.startUnits,
-                end: point.end,
-                endUnits: point.endUnits
-            ),
-            historyComplete: false
+        var moved = UntetheredAuditPoint(
+            epoch: epoch,
+            start: point.start,
+            startUnits: point.startUnits,
+            end: point.end,
+            endUnits: point.endUnits
         )
+        moved.untrackedRest = point.untrackedRest
+        await judge(moved, historyComplete: false)
     }
 
     /// Judges the span between the pump's two readings against the history as it is now.
@@ -2606,15 +2661,24 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         do {
             // an earlier verdict's booking is replaced, never counted as a record
             await removeGap(epoch: point.epoch)
+            let history = try await pumpHistoryStorage.getPumpHistory(
+                since: UntetheredAudit.historyStart(forSpanFrom: point.start, now: Date())
+            )
+            let bolusDeliveryRate = (apsManager.pumpManager as? PumpDeliveryOdometer)?.bolusDeliveryRate ?? 0
             let parts = UntetheredAudit.expectedDeliveryParts(
                 from: point.start,
                 to: point.end,
-                history: try await pumpHistoryStorage.getPumpHistory(
-                    since: UntetheredAudit.historyStart(forSpanFrom: point.start, now: Date())
-                ),
+                history: history,
                 basalProfile: storage.retrieve(OpenAPS.Settings.basalProfile, as: [BasalProfileEntry].self) ?? [],
-                bolusDeliveryRate: (apsManager.pumpManager as? PumpDeliveryOdometer)?.bolusDeliveryRate ?? 0
+                bolusDeliveryRate: bolusDeliveryRate
             )
+            // c368 (Dan's review, 22 December, finding 9): a bolus of the watch's still running at the take-back, that
+            // no record holds: the pod gives its rest after this reading, and the counter can't show it yet. Booked
+            // with the gap, as the pod reports it; once the records come, the next verdict replaces the booking.
+            let untrackedRest = Decimal(point.untrackedRest ?? 0)
+            let restToBook = untrackedRest > 0
+                && !UntetheredAudit.bolusRunning(at: point.end, in: history, bolusDeliveryRate: bolusDeliveryRate)
+                ? untrackedRest : 0
             let expected = parts.total
             // to the hundredth: the records' sum came out as 0.000050868113835652676 U after a look at the pod
             let rounded = { (value: Decimal) in value.formatted(.number.precision(.fractionLength(0 ... 2))) }
@@ -2638,9 +2702,13 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
             // insulin no record explains counts at once, whatever the history still lacks: dosing must not go over it
             if case let .unrecorded(units) = verdict {
                 auditFoundNoGap = false
-                try await bookGap(units, at: point.end, epoch: point.epoch)
+                try await bookGap(units + restToBook, at: point.end, epoch: point.epoch)
             } else {
-                auditFoundNoGap = true
+                auditFoundNoGap = restToBook == 0
+                if restToBook > 0 { try await bookGap(restToBook, at: point.end, epoch: point.epoch) }
+            }
+            if restToBook > 0 {
+                debug(.watch, "Untethered: audit — a bolus no record holds is still running; its rest of \(rounded(restToBook)) U booked")
             }
             // only the complete history speaks: what the watch's last records would explain is no finding
             guard historyComplete else { return }
