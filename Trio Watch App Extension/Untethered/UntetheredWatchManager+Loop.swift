@@ -547,6 +547,11 @@ extension UntetheredWatchManager {
             }
             data.ukfState = state
         }
+        // c373: and to the phone, whose smoother continues from it after the hand-back
+        store.record(
+            UntetheredRecord(key: UntetheredRecord.smoothingKey, date: Date(), kind: .smoothingLearned(state)),
+            epoch: data.session.epoch
+        )
     }
 
     /// The phone's `APSManager.enactDetermination`: false when nothing could be enacted (a suspended or inoperable
