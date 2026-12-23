@@ -766,6 +766,15 @@ import Testing
         #expect(foreign.phone(.tick, now: t0 + wait + 1) == [.takePump])
     }
 
+    @Test("smoothing: what the watch's smoother learned goes to the phone in one record (c373)") func smoothingRecord() throws {
+        let state = UnscentedKalmanFilter.PersistedState(learnedR: 42.5, lastProcessedTimestamp: 1_797_000_000_000, sensorSessionId: 3)
+        let record = UntetheredRecord(key: UntetheredRecord.smoothingKey, date: t0, kind: .smoothingLearned(state))
+        let decoded = try JSONDecoder().decode(UntetheredRecord.self, from: JSONEncoder().encode(record))
+        #expect(decoded == record)
+        #expect(UntetheredRecord(key: UntetheredRecord.smoothingKey, date: t0 + 300, kind: .smoothingLearned(state)).key == record.key,
+                "one key: a newer one replaces the older")
+    }
+
     @Test("remote bolus: insulin the sender couldn't have seen in Nightscout is counted (c372)")
     func remoteGuardUnknownBoluses() {
         typealias G = UntetheredRemoteGuard
