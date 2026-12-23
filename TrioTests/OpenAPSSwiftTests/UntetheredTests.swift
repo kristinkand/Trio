@@ -766,6 +766,41 @@ import Testing
         #expect(foreign.phone(.tick, now: t0 + wait + 1) == [.takePump])
     }
 
+    @Test("remote bolus: insulin the sender couldn't have seen in Nightscout is counted (c372)")
+    func remoteGuardUnknownBoluses() {
+        typealias G = UntetheredRemoteGuard
+        // the fourth tester's breakfast: 3.45 U at 6:52, in Nightscout only 7 minutes later
+        let start = t0 - 3600
+        let breakfast = PumpHistoryEvent(id: "b", type: .bolus, timestamp: t0, amount: 3.45)
+        let history = [breakfast]
+        let waiting: Set<String> = [UntetheredRecord.pumpEventKey("b")]
+        // sent 3 min later, before Nightscout had it: refused
+        let unknown = G.unknownBoluses(history, inNightscoutAt: [:], waiting: waiting, sentAt: t0 + 180, sessionStart: start, now: t0 + 181)
+        #expect(unknown == G.Unknown(units: 3.45, newestDate: t0, newestUnits: 3.45))
+        #expect(G.rejects(unknown, requested: 3.45))
+        // sent after it was in Nightscout: the sender knew, a second bolus goes through
+        let known = G.unknownBoluses(
+            history, inNightscoutAt: ["b": t0 + 10], waiting: waiting, sentAt: t0 + 180, sessionStart: start, now: t0 + 181
+        )
+        #expect(known == nil)
+        #expect(!G.rejects(known, requested: 3.45))
+        // in Nightscout only after it was sent: still unknown to the sender
+        #expect(G.unknownBoluses(
+            history, inNightscoutAt: ["b": t0 + 420], waiting: [], sentAt: t0 + 180, sessionStart: start, now: t0 + 500
+        ) != nil)
+        // taken by the phone before the time was noted (an older build): known
+        #expect(G.unknownBoluses(history, inNightscoutAt: [:], waiting: [], sentAt: t0 + 180, sessionStart: start, now: t0 + 181) == nil)
+        // a small SMB under 20 % of the request doesn't refuse it
+        let smb = PumpHistoryEvent(id: "s", type: .smb, timestamp: t0, amount: 0.2)
+        let small = G.unknownBoluses(
+            [smb], inNightscoutAt: [:], waiting: [UntetheredRecord.pumpEventKey("s")], sentAt: t0 + 60, sessionStart: start, now: t0 + 61
+        )
+        #expect(!G.rejects(small, requested: 2))
+        #expect(G.rejects(small, requested: 1))
+        // before the session: the phone's own, in Nightscout
+        #expect(G.unknownBoluses(history, inNightscoutAt: [:], waiting: waiting, sentAt: t0 + 180, sessionStart: t0 + 1, now: t0 + 181) == nil)
+    }
+
     @Test("watch mode: the iPhone keeps urgent low, and all its alarms once the watch is quiet (c368)")
     func phoneAlarmsInWatchMode() {
         typealias A = UntetheredPhoneAlarms
