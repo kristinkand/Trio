@@ -503,6 +503,34 @@ extension Home.RootView {
         .padding(.horizontal, 10)
     }
 
+    /// kk-boost: between the parts of a split bolus, what comes next and a way to stop it.
+    @ViewBuilder func splitBolusPauseView(_ split: SplitBolus.Status) -> some View {
+        let next = split.units.indices.contains(split.nextPart) ? split.units[split.nextPart] : 0
+        HStack {
+            Image(systemName: "cross.vial.fill")
+                .font(.system(size: 25))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading) {
+                Text("Split bolus: part \(split.nextPart + 1) of \(split.parts) next")
+                    .font(.subheadline)
+                Text("\(next.formatted()) U in about 30 s")
+                    .font(.caption)
+            }
+            .padding(.leading, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button(role: .destructive) {
+                Task { await SplitBolus.shared.stop(reason: String(localized: "Stopped on the home screen.")) }
+            } label: {
+                Text("Stop").fontWeight(.semibold)
+            }
+            .accessibilityLabel(Text("Stop the split bolus"))
+        }
+        .padding(.horizontal, 10)
+        .padding(.trailing, 8)
+        .frame(height: HomeLayout.bottomPanelHeight)
+        .glassPanel(tint: .insulin, tintOpacity: 0.18, strokeOpacity: 0.30)
+    }
+
     @ViewBuilder func bolusView(_ progress: Decimal) -> some View {
         /// ensure that state.lastPumpBolus has a value, i.e. there is a last bolus done by the pump and not an external bolus
         /// - TRUE:  show the pump bolus
@@ -929,6 +957,8 @@ extension Home.RootView {
             Group {
                 if let progress = state.bolusProgress {
                     bolusView(progress)
+                } else if let split = SplitBolus.shared.status {
+                    splitBolusPauseView(split)
                 } else {
                     adjustmentView()
                 }

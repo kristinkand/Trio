@@ -123,3 +123,23 @@ import Testing
         #expect(values.2?.doubleValue == 0.5)
     }
 }
+
+/// kk-boost: a split bolus's parts.
+@Suite("Split bolus") struct SplitBolusTests {
+    @Test("parts are whole increments, the last takes what is left") func parts() {
+        let three = SplitBolus.parts(total: 3.45, count: 3, increment: 0.05)
+        #expect(three.count == 3)
+        #expect(abs(three.reduce(0, +) - 3.45) < 0.0001)
+        #expect(abs(three[0] - 1.15) < 0.0001)
+        let two = SplitBolus.parts(total: 1.05, count: 2, increment: 0.05)
+        #expect(abs(two[0] - 0.5) < 0.0001)
+        #expect(abs(two[1] - 0.55) < 0.0001)
+    }
+
+    @Test("too small for the parts: fewer parts, never one below an increment") func fewerParts() {
+        #expect(SplitBolus.parts(total: 0.1, count: 3, increment: 0.05).count == 2)
+        #expect(SplitBolus.parts(total: 0.05, count: 3, increment: 0.05) == [0.05])
+        #expect(SplitBolus.parts(total: 2, count: 5, increment: 0.05).count == 3, "at most three")
+        #expect(SplitBolus.parts(total: 0, count: 3, increment: 0.05).isEmpty)
+    }
+}

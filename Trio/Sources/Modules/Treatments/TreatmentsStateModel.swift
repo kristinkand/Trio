@@ -162,6 +162,10 @@ extension Treatments {
         var summary: String = ""
 
         var externalInsulin: Bool = false
+        /// kk-boost: the bolus in this many parts (1 = not split), each after the one before and a 30 s pause.
+        var splitParts: Int = 1
+        /// Not for external insulin, nor while the Apple Watch has the pump.
+        var canSplitBolus: Bool { amount > 0 && !externalInsulin && watchWithPump == nil }
         var showInfo: Bool = false
         var glucoseFromPersistence: [GlucoseStored] = []
         /// Most recent reading. This model fetches glucose sorted `ascending: false`, so the
@@ -828,6 +832,13 @@ extension Treatments {
                         self.isAwaitingDeterminationResult = true
                     }
                     info(.bolus, "Bolus of \(maxAmount) U requested")
+                    let parts = await MainActor.run { () -> Int in
+                        defer { self.splitParts = 1 }
+                        return self.splitParts
+                    }
+                    if parts > 1 {
+                        return await SplitBolus.shared.start(total: maxAmount, count: parts, aps: apsManager)
+                    }
                     // `enactBolus` reports the outcome through the callback before it returns.
                     var enacted = false
                     await apsManager.enactBolus(amount: maxAmount, isSMB: false) { success, _ in
