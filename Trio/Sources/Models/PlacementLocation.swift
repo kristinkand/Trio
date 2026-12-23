@@ -37,6 +37,8 @@ enum PlacementLocation: String, CaseIterable, Identifiable, Codable {
     case upperArmRight
     case abdomenLeftHigh
     case abdomenLeftLow
+    /// Between left and right (around the navel line), for the pump.
+    case abdomenMiddle
     case abdomenRightHigh
     case abdomenRightLow
     /// Sensor-only abdomen placement. Unlike the four pump abdomen quadrants above, sensors don't
@@ -44,6 +46,7 @@ enum PlacementLocation: String, CaseIterable, Identifiable, Codable {
     case abdomenSensor
     case buttockLeftHigh
     case buttockLeftLow
+    case buttockMiddle
     case buttockRightHigh
     case buttockRightLow
     case thighLeftTop
@@ -62,12 +65,14 @@ enum PlacementLocation: String, CaseIterable, Identifiable, Codable {
             return .upperArm
         case .abdomenLeftHigh,
              .abdomenLeftLow,
+             .abdomenMiddle,
              .abdomenRightHigh,
              .abdomenRightLow,
              .abdomenSensor:
             return .abdomen
         case .buttockLeftHigh,
              .buttockLeftLow,
+             .buttockMiddle,
              .buttockRightHigh,
              .buttockRightLow:
             return .buttocks
@@ -87,11 +92,13 @@ enum PlacementLocation: String, CaseIterable, Identifiable, Codable {
         case .upperArmRight: return String(localized: "Right", comment: "Placement location")
         case .abdomenLeftHigh: return String(localized: "Left High", comment: "Placement location")
         case .abdomenLeftLow: return String(localized: "Left Low", comment: "Placement location")
+        case .abdomenMiddle: return String(localized: "Middle", comment: "Placement location")
         case .abdomenRightHigh: return String(localized: "Right High", comment: "Placement location")
         case .abdomenRightLow: return String(localized: "Right Low", comment: "Placement location")
         case .abdomenSensor: return String(localized: "Abdomen", comment: "Placement location")
         case .buttockLeftHigh: return String(localized: "Left High", comment: "Placement location")
         case .buttockLeftLow: return String(localized: "Left Low", comment: "Placement location")
+        case .buttockMiddle: return String(localized: "Middle", comment: "Placement location")
         case .buttockRightHigh: return String(localized: "Right High", comment: "Placement location")
         case .buttockRightLow: return String(localized: "Right Low", comment: "Placement location")
         case .thighLeftTop: return String(localized: "Left Top", comment: "Placement location")
@@ -117,6 +124,7 @@ enum PlacementLocation: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .abdomenLeftHigh,
              .abdomenLeftLow,
+             .abdomenMiddle,
              .abdomenRightHigh,
              .abdomenRightLow:
             return [.pump]
