@@ -102,6 +102,8 @@ import WatchKit
     @ObservationIgnored var loopHoldExpired = false
     /// c366: a pod command was unconfirmed when this loop started; its SMB waits for the next loop.
     @ObservationIgnored var smbHeldForUncertainDelivery = false
+    /// c371: a bolus started then, to Nightscout from the watch at once.
+    @ObservationIgnored var bolusForNightscoutAt: Date?
     /// The newest reading the watch took from the sensor itself in watch mode (`cgmManager(_:hasNew:)`), for the
     /// sensor details' "Watch BG": in watch mode the sensor's readings come through G7SensorKit, not the watch's reader.
     var ownSessionReadingDate: Date?

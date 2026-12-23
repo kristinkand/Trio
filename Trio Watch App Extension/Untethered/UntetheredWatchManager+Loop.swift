@@ -298,7 +298,18 @@ extension UntetheredWatchManager {
         // game was in front), so nobody uploaded and LoopFollow waited. The watch uploads itself too once its oldest
         // record has waited 10 minutes for the phone.
         let phoneBehind = phoneBehindOnRecords()
-        guard !WCSession.default.isReachable || phoneBehind, await UntetheredNightscoutUploader.shared.isConfigured else {
+        // c371, 22 December (fourth tester): a 3.45 U breakfast bolus from the iPhone's treatments screen started on the
+        // watch at 6:52:20, but its record reached the iPhone, and so Nightscout, only at 6:59. The carbs were there at
+        // once, and LoopFollow warned of a missed bolus. A bolus goes up from the watch at once, under the pod's ID the
+        // iPhone uses too (c367), so the iPhone's later upload of it changes the same entry.
+        let bolusStartedAt = bolusForNightscoutAt
+        let bolusWaiting = bolusStartedAt.map { Date().timeIntervalSince($0) < Self.bolusUploadWindow } ?? false
+        // with the phone in reach and keeping up, only the boluses and carbs go: the phone uploads the rest, and an
+        // override or a loop status from both devices could show twice
+        let bolusOnly = WCSession.default.isReachable && !phoneBehind
+        guard !WCSession.default.isReachable || phoneBehind || bolusWaiting,
+              await UntetheredNightscoutUploader.shared.isConfigured
+        else {
             // the phone uploads while it is in reach: nothing of the watch's is failing then
             nightscoutRetry?.cancel()
             nightscoutRetry = nil
@@ -363,7 +374,13 @@ extension UntetheredWatchManager {
             tempTargets: data.tempTargets,
             overrides: data.endedOverrides + (activeOverride(at: now).map { [Self.overrideRun($0, endedAt: nil)] } ?? [])
         )
-        let outcome = await UntetheredNightscoutUploader.shared.upload(glucose: data.glucose, status: status, treatments: treatments)
+        let outcome = bolusOnly
+            ? await UntetheredNightscoutUploader.shared.upload(
+                glucose: [],
+                status: nil,
+                treatments: treatments.filter { $0.insulin != nil || $0.carbs != nil }
+            )
+            : await UntetheredNightscoutUploader.shared.upload(glucose: data.glucose, status: status, treatments: treatments)
         if outcome.statusUploaded, let deliverAt = loop?.determination.deliverAt {
             store.record(
                 UntetheredRecord(key: UntetheredRecord.nightscoutKey(deliverAt), date: Date(), kind: .nightscoutUploaded(deliverAt)),
@@ -386,6 +403,8 @@ extension UntetheredWatchManager {
                 }
             }
         } else if outcome.failure == nil {
+            // not a bolus started while this upload ran: it goes with the next
+            if bolusWaiting, bolusForNightscoutAt == bolusStartedAt { bolusForNightscoutAt = nil }
             if let since = nightscoutFailingSince {
                 let minutes = Int(now.timeIntervalSince(since) / 60)
                 Task { await WatchLogger.shared.log("⌚️ Nightscout: reached again after \(minutes) min of failed uploads", force: true) }
@@ -955,6 +974,8 @@ extension UntetheredWatchManager {
             do {
                 try await pump.enactBolus(units: rounded, automatic: false)
                 log("\(rounded) U started")
+                // c371: to Nightscout at once, with the next loop's upload (`uploadToNightscout`)
+                self.bolusForNightscoutAt = Date()
                 self.notifyBolus(Decimal(rounded), delivered: true, message: nil, source: source)
                 completion(true, Self.bolusStartedMessage)
                 // as the phone's `enactBolus`: IOB and the forecast take the bolus in at once
@@ -986,6 +1007,9 @@ extension UntetheredWatchManager {
     }
 
     static let bolusStartedMessage = String(localized: "Bolus started.")
+
+    /// c371: how long a bolus waits to go up from the watch before the usual rules (phone away or behind) decide again.
+    static let bolusUploadWindow: TimeInterval = 15 * 60
 
     static let settledPodCommandMessage = String(
         localized: "The pod's answer to an earlier command had been lost. The pod is checked now and IOB is up to date: check IOB, then enter the bolus again if it's still needed."
