@@ -15,6 +15,13 @@ final class WatchLogIngest: @unchecked Sendable {
     static let categoryPrefix = "Watch/"
     static let requestTimeout: Duration = .seconds(2)
     private static let lastSeqKey = "WatchLogIngest.lastSeq"
+    /// Entries stored above an unbroken run, by install: [[first, last], ...], and since when the gap below them waits.
+    private static let aheadKey = "WatchLogIngest.ahead"
+    private static let gapSinceKey = "WatchLogIngest.gapSince"
+    /// How long a gap waits for the watch to send its missing entries (it resends what isn't acknowledged when a
+    /// transfer fails or is stuck, at its relaunch and when logs are shared) before the entries above it count as the
+    /// new unbroken run.
+    static let gapWait: TimeInterval = 6 * 60 * 60
 
     private let defaults: UserDefaults
     private let sink: () -> any LogSink
@@ -73,12 +80,17 @@ final class WatchLogIngest: @unchecked Sendable {
         }
     }
 
-    private func store(_ batch: Batch) async -> UInt64 {
+    /// Stores the entries this phone doesn't have yet, also those that arrive after newer ones: batches can arrive out of
+    /// order, and a stuck earlier one often arrives last (24 December: a day of the watch's lines dropped because a newer
+    /// batch had raised the high-water mark first). The acknowledgement is the end of the unbroken run, so the watch
+    /// resends what is missing below it.
+    private func store(_ batch: Batch, now: Date = Date()) async -> UInt64 {
         defer { try? FileManager.default.removeItem(at: batch.file) }
-        let previous = queue.sync { lastSeq(for: batch.installID) }
+        let (previous, ahead) = queue.sync { (lastSeq(for: batch.installID), aheadRanges(for: batch.installID)) }
         let data = (try? Data(contentsOf: batch.file)) ?? Data()
+        var seen = Set<UInt64>()
         let fresh = WatchLogEntry.entries(fromJSONLines: data)
-            .filter { $0.seq > previous }
+            .filter { $0.seq > previous && !Self.contains(ahead, $0.seq) && seen.insert($0.seq).inserted }
             .sorted { $0.seq < $1.seq }
         let sink = self.sink()
         fresh.map(Self.record).forEach(sink.accept)
@@ -86,14 +98,83 @@ final class WatchLogIngest: @unchecked Sendable {
 
         // Only what was parsed and stored; a cut-off file gets the rest resent
         let ack = queue.sync {
-            let ack = max(lastSeq(for: batch.installID), fresh.last?.seq ?? 0)
-            var lastSeqs = defaults.dictionary(forKey: Self.lastSeqKey) as? [String: NSNumber] ?? [:]
-            lastSeqs[batch.installID] = NSNumber(value: ack)
-            defaults.set(lastSeqs, forKey: Self.lastSeqKey)
-            return ack
+            var last = lastSeq(for: batch.installID)
+            var ranges = Self.merged(aheadRanges(for: batch.installID) + Self.ranges(of: fresh.map(\.seq)))
+            while let first = ranges.first, first.lowerBound <= last + 1 {
+                last = max(last, first.upperBound)
+                ranges.removeFirst()
+            }
+            var gapSince = gapStart(for: batch.installID)
+            if ranges.isEmpty {
+                gapSince = nil
+            } else if let since = gapSince, now.timeIntervalSince(since) > Self.gapWait, let top = ranges.last?.upperBound {
+                let missing = (ranges.first?.lowerBound ?? last + 1) - last - 1
+                warning(.watch, "Watch log: \(missing) or more of the watch's entries never arrived; going on without them")
+                last = top
+                ranges = []
+                gapSince = nil
+            } else if gapSince == nil {
+                gapSince = now
+            }
+            save(last: last, ahead: ranges, gapSince: gapSince, for: batch.installID)
+            return last
         }
         ingestedBatches.withLock { $0 += 1 }
         return ack
+    }
+
+    private func aheadRanges(for installID: String) -> [ClosedRange<UInt64>] {
+        let all = defaults.dictionary(forKey: Self.aheadKey) as? [String: [[NSNumber]]] ?? [:]
+        return (all[installID] ?? []).compactMap { pair in
+            guard pair.count == 2, pair[0].uint64Value <= pair[1].uint64Value else { return nil }
+            return pair[0].uint64Value ... pair[1].uint64Value
+        }
+    }
+
+    private func gapStart(for installID: String) -> Date? {
+        let all = defaults.dictionary(forKey: Self.gapSinceKey) as? [String: Double] ?? [:]
+        return all[installID].map { Date(timeIntervalSince1970: $0) }
+    }
+
+    private func save(last: UInt64, ahead: [ClosedRange<UInt64>], gapSince: Date?, for installID: String) {
+        var lastSeqs = defaults.dictionary(forKey: Self.lastSeqKey) as? [String: NSNumber] ?? [:]
+        lastSeqs[installID] = NSNumber(value: last)
+        defaults.set(lastSeqs, forKey: Self.lastSeqKey)
+        var aheads = defaults.dictionary(forKey: Self.aheadKey) as? [String: [[NSNumber]]] ?? [:]
+        aheads[installID] = ahead.isEmpty ? nil : ahead.map { [NSNumber(value: $0.lowerBound), NSNumber(value: $0.upperBound)] }
+        defaults.set(aheads, forKey: Self.aheadKey)
+        var gaps = defaults.dictionary(forKey: Self.gapSinceKey) as? [String: Double] ?? [:]
+        gaps[installID] = gapSince?.timeIntervalSince1970
+        defaults.set(gaps, forKey: Self.gapSinceKey)
+    }
+
+    static func contains(_ ranges: [ClosedRange<UInt64>], _ seq: UInt64) -> Bool {
+        ranges.contains { $0.contains(seq) }
+    }
+
+    /// Sorted seqs as runs: [3, 4, 5, 9] → [3...5, 9...9].
+    static func ranges(of seqs: [UInt64]) -> [ClosedRange<UInt64>] {
+        var result: [ClosedRange<UInt64>] = []
+        for seq in seqs.sorted() {
+            if let last = result.last, seq <= last.upperBound + 1 {
+                result[result.count - 1] = last.lowerBound ... max(last.upperBound, seq)
+            } else {
+                result.append(seq ... seq)
+            }
+        }
+        return result
+    }
+
+    static func merged(_ ranges: [ClosedRange<UInt64>]) -> [ClosedRange<UInt64>] {
+        var result: [ClosedRange<UInt64>] = []
+        for range in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if let last = result.last, range.lowerBound <= last.upperBound + 1 {
+                result[result.count - 1] = last.lowerBound ... max(last.upperBound, range.upperBound)
+            } else {
+                result.append(range)
+            }
+        }
+        return result
     }
 
     private func lastSeq(for installID: String) -> UInt64 {
