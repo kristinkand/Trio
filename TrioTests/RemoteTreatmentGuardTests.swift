@@ -757,11 +757,11 @@ import Testing
         )
     }
 
-    @Test("In watch mode a late copy says the watch had its own (c378)") func lateCopyInWatchMode() {
+    @Test("In watch mode a late copy says the watch may have had its own (c378)") func lateCopyInWatchMode() {
         typealias Control = TrioRemoteControl
         let message = Control.timestampRejection(timeDifference: 911, watchHadOwnCopy: true)
         #expect(message?.hasPrefix("This iPhone got the command 15 min late") == true)
-        #expect(message?.contains("The Apple Watch had its own copy") == true)
+        #expect(message?.contains("The Apple Watch may have had its own copy") == true)
         #expect(Control.timestampRejection(timeDifference: 600, watchHadOwnCopy: true) == nil)
         #expect(Control.CommandType.bolus.reachesWatchInWatchMode)
         #expect(!Control.CommandType.switchProfile.reachesWatchInWatchMode)
