@@ -65,15 +65,16 @@ import Testing
 
     @Test("A batch arriving after a newer one is still stored; the ack waits for the gap") func lateBatch() async throws {
         let fixture = try Fixture()
+        _ = await fixture.ingest.ingest(try fixture.stage(Self.entries(1 ... 10)))
         // 24 December: the newest lines arrived while an earlier, stuck batch was still on its way
-        let newer = try fixture.stage(Self.entries(41 ... 80))
-        let older = try fixture.stage(Self.entries(1 ... 40))
+        let newer = try fixture.stage(Self.entries(51 ... 80))
+        let older = try fixture.stage(Self.entries(11 ... 50))
         let firstAck = await fixture.ingest.ingest(newer)
         let secondAck = await fixture.ingest.ingest(older)
 
         let messages = Set(fixture.sink.snapshot().map(\.message))
         #expect(messages == Set((1 ... 80).map { "entry \($0)" }))
-        #expect(firstAck == 0)
+        #expect(firstAck == 10)
         #expect(secondAck == 80)
     }
 
@@ -87,6 +88,22 @@ import Testing
         #expect(messages.count == 30)
         #expect(Set(messages).count == 30)
         #expect(ack == 30)
+    }
+
+    @Test("A resend from the ack that still leaves the gap gives it up: the watch no longer has it") func resendGivesUpGap() async throws {
+        let fixture = try Fixture()
+        _ = await fixture.ingest.ingest(try fixture.stage(Self.entries(1 ... 10)))
+        _ = await fixture.ingest.ingest(try fixture.stage(Self.entries(21 ... 30)))
+        // everything the watch still has from the ack on: 15 is gone from its ring
+        let resend = Self.entries(11 ... 30).filter { $0.seq != 15 }
+        let ack = await fixture.ingest.ingest(try fixture.stage(resend))
+        #expect(ack == 30)
+    }
+
+    @Test("A first batch on a new phone starts the run where the watch is") func newPhone() async throws {
+        let fixture = try Fixture()
+        let ack = await fixture.ingest.ingest(try fixture.stage(Self.entries(500 ... 520)))
+        #expect(ack == 520)
     }
 
     @Test("Runs and merging") func ranges() {
