@@ -596,7 +596,7 @@ extension Treatments {
                     .labelsHidden()
                 }
                 if state.splitParts > 1 {
-                    Text("Each part starts 30 s after the one before has finished. The loop doesn't dose until the last part has started; cancelling the bolus stops the rest.")
+                    Text("Each part starts 30 s after the one before has finished. No SMB or higher temp basal until the last part is with the pump. Stop on the home screen, or cancelling a part, stops the rest.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
