@@ -90,14 +90,36 @@ import Testing
         #expect(ack == 30)
     }
 
-    @Test("A resend from the ack that still leaves the gap gives it up: the watch no longer has it") func resendGivesUpGap() async throws {
+    @Test("A resend sent after the ack gives up what the watch no longer has") func resendGivesUpPruned() async throws {
         let fixture = try Fixture()
         _ = await fixture.ingest.ingest(try fixture.stage(Self.entries(1 ... 10)))
-        _ = await fixture.ingest.ingest(try fixture.stage(Self.entries(21 ... 30)))
-        // everything the watch still has from the ack on: 15 is gone from its ring
-        let resend = Self.entries(11 ... 30).filter { $0.seq != 15 }
-        let ack = await fixture.ingest.ingest(try fixture.stage(resend))
-        #expect(ack == 30)
+        var newer = try fixture.stage(Self.entries(21 ... 30))
+        newer.sentAfter = 20
+        #expect(await fixture.ingest.ingest(newer) == 10)
+        // the watch resends from its ack, 10; 11...15 are gone from its ring
+        var resend = try fixture.stage(Self.entries(16 ... 30))
+        resend.sentAfter = 10
+        #expect(await fixture.ingest.ingest(resend) == 30)
+    }
+
+    @Test("A late original batch, sent after a higher seq, gives nothing up") func lateOriginalKeepsGap() async throws {
+        let fixture = try Fixture()
+        _ = await fixture.ingest.ingest(try fixture.stage(Self.entries(1 ... 10)))
+        var newer = try fixture.stage(Self.entries(31 ... 40))
+        newer.sentAfter = 30
+        #expect(await fixture.ingest.ingest(newer) == 10)
+        var middle = try fixture.stage(Self.entries(21 ... 30))
+        middle.sentAfter = 20
+        #expect(await fixture.ingest.ingest(middle) == 10)
+    }
+
+    @Test("A cut-off resend gives nothing up: the watch still has the rest") func cutOffResendKeepsGap() async throws {
+        let fixture = try Fixture()
+        _ = await fixture.ingest.ingest(try fixture.stage(Self.entries(1 ... 10)))
+        let staged = try fixture.stage(Self.entries(16 ... 30))
+        // the file claims 16...40, only 16...30 arrived
+        let cut = WatchLogIngest.Batch(file: staged.file, installID: staged.installID, firstSeq: 16, lastSeq: 40, sentAfter: 10)
+        #expect(await fixture.ingest.ingest(cut) == 10)
     }
 
     @Test("A first batch on a new phone starts the run where the watch is") func newPhone() async throws {
