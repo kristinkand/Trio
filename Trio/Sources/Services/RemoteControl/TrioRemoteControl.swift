@@ -79,7 +79,7 @@ class TrioRemoteControl: Injectable {
         if timeDifference > timeWindow {
             if watchHadOwnCopy {
                 let minutes = max(1, Int((timeDifference / 60).rounded()))
-                return "This iPhone got the command \(minutes) min late, and didn't carry it out. The Apple Watch had its own copy: check LoopFollow's treatments before sending it again."
+                return "This iPhone got the command \(minutes) min late, and didn't carry it out. The Apple Watch may have had its own copy: check LoopFollow's treatments before sending it again."
             }
             return "Command rejected: the message is too old (sent \(Int(timeDifference)) seconds ago)."
         }
