@@ -10,6 +10,8 @@ final class WatchLogIngest: @unchecked Sendable {
         let installID: String
         let firstSeq: UInt64
         let lastSeq: UInt64
+        /// The seq the watch sent this file after, on a send's first file (newer watches only)
+        var sentAfter: UInt64? = nil
     }
 
     static let categoryPrefix = "Watch/"
@@ -58,7 +60,8 @@ final class WatchLogIngest: @unchecked Sendable {
             warning(.watch, "Copying a received watch log file failed", error: error)
             return nil
         }
-        return Batch(file: staged, installID: installID, firstSeq: firstSeq, lastSeq: lastSeq)
+        let sentAfter = (metadata[WatchLogTransfer.sentAfter] as? NSNumber)?.uint64Value
+        return Batch(file: staged, installID: installID, firstSeq: firstSeq, lastSeq: lastSeq, sentAfter: sentAfter)
     }
 
     // Returns the seq to acknowledge to the watch, once the records are stored
@@ -89,7 +92,10 @@ final class WatchLogIngest: @unchecked Sendable {
         let (previous, ahead) = queue.sync { (lastSeq(for: batch.installID), aheadRanges(for: batch.installID)) }
         let data = (try? Data(contentsOf: batch.file)) ?? Data()
         var seen = Set<UInt64>()
-        let fresh = WatchLogEntry.entries(fromJSONLines: data)
+        let parsed = WatchLogEntry.entries(fromJSONLines: data)
+        // the whole file arrived: its last entry is there
+        let complete = parsed.contains { $0.seq == batch.lastSeq }
+        let fresh = parsed
             .filter { $0.seq > previous && !Self.contains(ahead, $0.seq) && seen.insert($0.seq).inserted }
             .sorted { $0.seq < $1.seq }
         let sink = self.sink()
@@ -105,6 +111,14 @@ final class WatchLogIngest: @unchecked Sendable {
             if last == 0, savedRanges.isEmpty, batch.firstSeq > 1 {
                 last = batch.firstSeq - 1
             }
+            // the watch sent this after a seq this phone has: it has nothing between that and this file any more
+            // (pruned), so that gap is given up at once. A late original batch was sent after a higher seq, and a
+            // cut-off file may still have entries the watch would resend: neither gives anything up
+            if let after = batch.sentAfter, after <= last, complete, batch.firstSeq > last + 1 {
+                let missing = batch.firstSeq - last - 1
+                warning(.watch, "Watch log: \(missing) of the watch's entries are no longer on the watch; going on without them")
+                last = batch.firstSeq - 1
+            }
             let lastBefore = last
             var ranges = Self.merged(savedRanges + Self.ranges(of: fresh.map(\.seq)))
             while let first = ranges.first, first.lowerBound <= last + 1 {
@@ -112,11 +126,9 @@ final class WatchLogIngest: @unchecked Sendable {
                 ranges.removeFirst()
             }
             var gapSince = gapStart(for: batch.installID)
-            // a resend from the acknowledgement covers everything the watch still has: a gap it leaves is gone there
-            let resendLeftGap = batch.firstSeq <= lastBefore + 1 && batch.lastSeq >= (ranges.last?.upperBound ?? 0)
             if ranges.isEmpty {
                 gapSince = nil
-            } else if resendLeftGap || gapSince.map({ now.timeIntervalSince($0) > Self.gapWait }) == true,
+            } else if gapSince.map({ now.timeIntervalSince($0) > Self.gapWait }) == true,
                       let top = ranges.last?.upperBound
             {
                 let missing = (ranges.first?.lowerBound ?? last + 1) - last - 1
