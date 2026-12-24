@@ -23,6 +23,13 @@ import WatchKit
     private(set) var phaseSince = Date()
     /// The last message to the phone that didn't get through; cleared by the next that did.
     private(set) var phoneTroubleAt: Date?
+    /// c379: live messages whose reply timed out, in a row. From `stalledAfterTimeouts` on, the phone's replies count
+    /// as stalled: what must arrive goes queued at once instead of after a 30 s wait, a live message is tried only every
+    /// `liveProbeInterval`, and after `stalledNoticeAfter` the user is told (24 December, fourth tester: a day of
+    /// "Message reply took too long" after the phone had been away, cleared only by restarting both).
+    @ObservationIgnored var replyTimeouts = 0
+    @ObservationIgnored var repliesStalledSince: Date?
+    @ObservationIgnored var lastLiveProbe: Date?
     /// The phone is reaching for the pod after the watch asked it to take it back: the watch's loops leave the pod
     /// alone until then, so the two don't race for its one link.
     @ObservationIgnored var podQuietUntil: Date?
@@ -875,11 +882,19 @@ import WatchKit
             }
             return
         }
+        // c379: replies stalled; what must arrive goes queued now, with a live try only now and then
+        if queued, sendQueuedWhileStalled() {
+            session.transferUserInfo(payload)
+            return
+        }
         var queuedAfterFailure = false
         var failureReported = false
         for part in UntetheredChunks.split(payload) ?? [payload] {
             session.sendMessage(part, replyHandler: { [weak self] reply in
-                DispatchQueue.main.async { self?.phoneTroubleAt = nil }
+                DispatchQueue.main.async {
+                    self?.phoneTroubleAt = nil
+                    self?.repliesAnswered()
+                }
                 if let onDelivered { DispatchQueue.main.async(execute: onDelivered) }
                 guard reply[UntetheredEnvelope.key] != nil else { return }
                 self?.receive(reply, replyHandler: nil)
@@ -888,8 +903,11 @@ import WatchKit
             }, errorHandler: { [weak self] error in
                 Task { await WatchLogger.shared.log("⌚️ Untethered: sending \(String(describing: message).prefix { $0 != "(" }) failed: \(error.localizedDescription)") }
                 // the whole envelope goes queued once, whichever part failed
+                let timedOut = (error as NSError).domain == WCErrorDomain
+                    && (error as NSError).code == WCError.Code.messageReplyTimedOut.rawValue
                 DispatchQueue.main.async {
                     self?.phoneTroubleAt = Date()
+                    if timedOut { self?.replyTimedOut() }
                     if queued, !queuedAfterFailure {
                         queuedAfterFailure = true
                         session.transferUserInfo(payload)
@@ -900,6 +918,49 @@ import WatchKit
                 }
             })
         }
+    }
+
+    static let stalledAfterTimeouts = 3
+    static let liveProbeInterval: TimeInterval = 5 * 60
+    static let stalledNoticeAfter: TimeInterval = 10 * 60
+    static let repliesStalledID = "untethered.repliesStalled"
+
+    /// True while replies are stalled and the last live try is recent; else this send is the live try. On main.
+    private func sendQueuedWhileStalled() -> Bool {
+        guard Thread.isMainThread else { return DispatchQueue.main.sync { sendQueuedWhileStalled() } }
+        guard repliesStalledSince != nil else { return false }
+        let now = Date()
+        if let probe = lastLiveProbe, now.timeIntervalSince(probe) < Self.liveProbeInterval { return true }
+        lastLiveProbe = now
+        return false
+    }
+
+    /// On the main queue.
+    private func replyTimedOut() {
+        replyTimeouts += 1
+        guard replyTimeouts >= Self.stalledAfterTimeouts, repliesStalledSince == nil else { return }
+        let now = Date()
+        repliesStalledSince = now
+        lastLiveProbe = now
+        Task { await WatchLogger.shared.log("⌚️ Untethered: the iPhone's replies time out (\(Self.stalledAfterTimeouts) in a row); records go queued, a live message every 5 min", force: true) }
+        notify(
+            id: Self.repliesStalledID,
+            title: String(localized: "iPhone Not Answering"),
+            body: String(localized: "Trio on the iPhone and on the Apple Watch aren't talking properly: messages arrive late. Watch mode goes on. Restarting both devices usually fixes it."),
+            after: Self.stalledNoticeAfter
+        )
+    }
+
+    /// On the main queue.
+    private func repliesAnswered() {
+        replyTimeouts = 0
+        guard let since = repliesStalledSince else { return }
+        repliesStalledSince = nil
+        lastLiveProbe = nil
+        let minutes = Int(Date().timeIntervalSince(since) / 60)
+        Task { await WatchLogger.shared.log("⌚️ Untethered: the iPhone answers again, after \(minutes) min", force: true) }
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [Self.repliesStalledID])
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.repliesStalledID])
     }
 
     // MARK: - Taking the pump
