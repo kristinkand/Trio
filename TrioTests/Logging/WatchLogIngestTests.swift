@@ -63,6 +63,39 @@ import Testing
         }
     }
 
+    @Test("A batch arriving after a newer one is still stored; the ack waits for the gap") func lateBatch() async throws {
+        let fixture = try Fixture()
+        // 24 December: the newest lines arrived while an earlier, stuck batch was still on its way
+        let newer = try fixture.stage(Self.entries(41 ... 80))
+        let older = try fixture.stage(Self.entries(1 ... 40))
+        let firstAck = await fixture.ingest.ingest(newer)
+        let secondAck = await fixture.ingest.ingest(older)
+
+        let messages = Set(fixture.sink.snapshot().map(\.message))
+        #expect(messages == Set((1 ... 80).map { "entry \($0)" }))
+        #expect(firstAck == 0)
+        #expect(secondAck == 80)
+    }
+
+    @Test("A resent batch over stored entries above a gap stores nothing twice") func resendAboveGap() async throws {
+        let fixture = try Fixture()
+        _ = await fixture.ingest.ingest(try fixture.stage(Self.entries(1 ... 10)))
+        _ = await fixture.ingest.ingest(try fixture.stage(Self.entries(21 ... 30)))
+        let ack = await fixture.ingest.ingest(try fixture.stage(Self.entries(11 ... 30)))
+
+        let messages = fixture.sink.snapshot().map(\.message)
+        #expect(messages.count == 30)
+        #expect(Set(messages).count == 30)
+        #expect(ack == 30)
+    }
+
+    @Test("Runs and merging") func ranges() {
+        #expect(WatchLogIngest.ranges(of: [3, 4, 5, 9]) == [3 ... 5, 9 ... 9])
+        #expect(WatchLogIngest.merged([9 ... 12, 1 ... 4, 5 ... 6]) == [1 ... 6, 9 ... 12])
+        #expect(WatchLogIngest.contains([1 ... 6, 9 ... 12], 10))
+        #expect(!WatchLogIngest.contains([1 ... 6, 9 ... 12], 7))
+    }
+
     @Test("Overlapping batches arriving together are stored once") func overlappingBatches() async throws {
         let fixture = try Fixture()
         let batches = try [Self.entries(1 ... 40), Self.entries(1 ... 60), Self.entries(21 ... 80)].map { try fixture.stage($0) }
