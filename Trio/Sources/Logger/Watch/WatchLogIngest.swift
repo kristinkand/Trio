@@ -99,21 +99,33 @@ final class WatchLogIngest: @unchecked Sendable {
         // Only what was parsed and stored; a cut-off file gets the rest resent
         let ack = queue.sync {
             var last = lastSeq(for: batch.installID)
-            var ranges = Self.merged(aheadRanges(for: batch.installID) + Self.ranges(of: fresh.map(\.seq)))
+            let savedRanges = aheadRanges(for: batch.installID)
+            // nothing known for this install (a new phone, a reinstall): the watch has acknowledged entries before
+            // this batch, which it won't send again
+            if last == 0, savedRanges.isEmpty, batch.firstSeq > 1 {
+                last = batch.firstSeq - 1
+            }
+            let lastBefore = last
+            var ranges = Self.merged(savedRanges + Self.ranges(of: fresh.map(\.seq)))
             while let first = ranges.first, first.lowerBound <= last + 1 {
                 last = max(last, first.upperBound)
                 ranges.removeFirst()
             }
             var gapSince = gapStart(for: batch.installID)
+            // a resend from the acknowledgement covers everything the watch still has: a gap it leaves is gone there
+            let resendLeftGap = batch.firstSeq <= lastBefore + 1 && batch.lastSeq >= (ranges.last?.upperBound ?? 0)
             if ranges.isEmpty {
                 gapSince = nil
-            } else if let since = gapSince, now.timeIntervalSince(since) > Self.gapWait, let top = ranges.last?.upperBound {
+            } else if resendLeftGap || gapSince.map({ now.timeIntervalSince($0) > Self.gapWait }) == true,
+                      let top = ranges.last?.upperBound
+            {
                 let missing = (ranges.first?.lowerBound ?? last + 1) - last - 1
                 warning(.watch, "Watch log: \(missing) or more of the watch's entries never arrived; going on without them")
                 last = top
                 ranges = []
                 gapSince = nil
-            } else if gapSince == nil {
+            } else if gapSince == nil || last > lastBefore {
+                // a new gap, or the lowest one filled and the next one waits from now
                 gapSince = now
             }
             save(last: last, ahead: ranges, gapSince: gapSince, for: batch.installID)
