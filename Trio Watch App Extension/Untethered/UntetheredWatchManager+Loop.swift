@@ -326,9 +326,9 @@ extension UntetheredWatchManager {
         guard outcome.entries > 0 || outcome.statusUploaded || outcome.treatments > 0 || outcome.failure != nil else { return }
         let what = "\(outcome.entries) reading(s)" + (outcome.statusUploaded ? ", the loop's status" : "")
             + (outcome.treatments > 0 ? ", \(outcome.treatments) treatment(s)" : "")
-        let network = WatchNetworkPath.summary
-        let line = outcome.failure.map { "⌚️ Nightscout: upload failed (\($0)) after \(what) · \(network)" }
-            ?? "⌚️ Nightscout: uploaded \(what) · \(network)"
+        // the route of each request is logged on its own line ("Nightscout request …: via cellular")
+        let line = outcome.failure.map { "⌚️ Nightscout: upload failed (\($0)) after \(what)" }
+            ?? "⌚️ Nightscout: uploaded \(what)"
         Task { await WatchLogger.shared.log(line, force: true) }
     }
 
