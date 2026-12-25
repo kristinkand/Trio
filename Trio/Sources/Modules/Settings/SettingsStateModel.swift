@@ -4,6 +4,7 @@ import LoopKit
 import LoopKitUI
 import SwiftUI
 import TidepoolServiceKit
+import UserNotifications
 
 extension Settings {
     final class StateModel: BaseStateModel<Provider> {
@@ -22,6 +23,9 @@ extension Settings {
         @Published var debugOptions = false
         @Published var serviceUIType: ServiceUI.Type?
         @Published var setupTidepool = false
+        // kk-boost alerts
+        @Published var useCriticalAlerts = false
+        @Published var useVolumeButtonSnooze = false
 
         private(set) var buildNumber = ""
         private(set) var versionNumber = ""
@@ -35,6 +39,8 @@ extension Settings {
 
             subscribeSetting(\.debugOptions, on: $debugOptions) { debugOptions = $0 }
             subscribeSetting(\.dosingMode, on: $dosingMode) { dosingMode = $0 }
+            subscribeSetting(\.useCriticalAlerts, on: $useCriticalAlerts) { useCriticalAlerts = $0 }
+            subscribeSetting(\.useVolumeButtonSnooze, on: $useVolumeButtonSnooze) { useVolumeButtonSnooze = $0 }
             broadcaster.register(SettingsObserver.self, observer: self)
 
             buildNumber = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "Unknown"
@@ -66,6 +72,14 @@ extension Settings {
                 cgm = source == .plugin ? fetchCgmManager?.cgmManager?.localizedTitle : source.displayName
             }
             return .current(pump: provider?.deviceManager?.pumpManager?.localizedTitle, cgm: cgm)
+        }
+
+        /// kk-boost: re-requests notification authorization, now including `.criticalAlert`. iOS only prompts for options
+        /// it hasn't asked about yet, so this is safe to call repeatedly. Calls `UNUserNotificationCenter` directly: the
+        /// DI-managed `UserNotificationsManager` isn't container-scoped, so resolving it here would build a second object
+        /// graph, a second `APSManager` included.
+        func requestCriticalAlertsPermission() {
+            UNUserNotificationCenter.current().requestAuthorization(options: [.badge, .sound, .alert, .criticalAlert]) { _, _ in }
         }
 
         func hideSettingsModal() {

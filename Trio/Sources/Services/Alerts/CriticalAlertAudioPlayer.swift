@@ -68,8 +68,13 @@ final class CriticalAlertAudioPlayer {
     private var audioRequested = false
     private var audioStartPending = false
     private var audioStarted = false
+    private var volumeObservation: NSKeyValueObservation?
+    private var onVolumeButtonPressed: (() -> Void)?
+    private var hasTriggeredVolumeSnooze = false
 
     private let vibrationInterval: TimeInterval = 2.0
+    /// How long after the booster's own volume change the volume buttons start to snooze.
+    private static let observationDelay: TimeInterval = 0.5
     /// System volume floor for critical alarms. The alarm has to be audible
     /// with the ringer down, but forcing 100% wakes the whole household and
     /// leaves the user no way to turn it down. Raise only up to this floor;
@@ -124,10 +129,14 @@ final class CriticalAlertAudioPlayer {
     /// `handleAcknowledgement` in `BaseTrioAlertManager` can end it sooner.
     /// `.playback` audio session gives the app a privileged background state
     /// so the alarm plays even if the user has the screen locked.
-    func play(soundNamed soundName: String = "critical.caf") {
+    /// - Parameter onVolumeButtonPressed: called once when a volume button is pressed while the alarm plays
+    ///   (snoozes the alarm).
+    func play(soundNamed soundName: String = "critical.caf", onVolumeButtonPressed: (() -> Void)? = nil) {
         stop()
         generation &+= 1
         let playGeneration = generation
+        self.onVolumeButtonPressed = onVolumeButtonPressed
+        hasTriggeredVolumeSnooze = false
 
         startVibration()
         // Bounds vibration if the audio setup below fails; re-armed to the
@@ -173,7 +182,17 @@ final class CriticalAlertAudioPlayer {
         guard generation == self.generation else { return }
         audioStartPending = false
         if sessionActive {
-            volumeBooster.boost(to: minimumSystemVolume)
+            // The button observation starts only once the booster's own change is in: the booster moves the system
+            // volume a moment after the alarm starts, which read as a button press and snoozed the alarm at once
+            // (31 October, 04:08:31 and 14:03:38: forecasted-low alarms snoozed 50 and 70 ms after they began).
+            volumeBooster.boost(to: minimumSystemVolume) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.observationDelay) { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, generation == self.generation, self.audioRequested else { return }
+                        self.startVolumeButtonObservation(session: AVAudioSession.sharedInstance())
+                    }
+                }
+            }
         }
         guard let soundDuration else {
             // Audio failed: let vibration run out on the stop timer, if still armed.
@@ -218,6 +237,23 @@ final class CriticalAlertAudioPlayer {
         }
     }
 
+    private func startVolumeButtonObservation(session: AVAudioSession) {
+        let start = session.outputVolume
+        volumeObservation = session.observe(\.outputVolume, options: [.new]) { [weak self] _, change in
+            guard let new = change.newValue, abs(new - start) > 0.001 else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.handleVolumeButtonPress() }
+            }
+        }
+    }
+
+    private func handleVolumeButtonPress() {
+        guard !hasTriggeredVolumeSnooze else { return }
+        hasTriggeredVolumeSnooze = true
+        info(.alerts, "Volume button pressed during critical alarm, snoozing")
+        onVolumeButtonPressed?()
+    }
+
     /// Stop playback if any. Safe to call when not playing.
     func stop() {
         guard audioRequested || stopTimer != nil || vibrationTimer != nil else { return }
@@ -230,6 +266,9 @@ final class CriticalAlertAudioPlayer {
         stopTimer = nil
         vibrationTimer?.invalidate()
         vibrationTimer = nil
+        volumeObservation?.invalidate()
+        volumeObservation = nil
+        onVolumeButtonPressed = nil
         volumeBooster.restore()
         if wasAudioRequested {
             let engine = self.engine
@@ -263,13 +302,16 @@ final class CriticalAlertAudioPlayer {
     private var targetVolume: Float?
     private var generation = 0
 
-    func boost(to target: Float) {
-        guard let window = Self.activeWindow() else { return }
+    /// `done` runs once the booster's own change is in (or at once when there is nothing to change).
+    func boost(to target: Float, done: @escaping () -> Void = {}) {
+        guard let window = Self.activeWindow() else { return done() }
         attach(to: window)
         generation &+= 1
         let gen = generation
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            guard let self, gen == self.generation, let slider = self.slider() else { return }
+            guard let self, gen == self.generation else { return }
+            defer { done() }
+            guard let slider = self.slider() else { return }
             let current = slider.value
             guard current < target else { return }
             self.savedVolume = current

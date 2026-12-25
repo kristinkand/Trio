@@ -69,6 +69,13 @@ struct TrioSettings: JSON, Equatable, Encodable {
     var watchUsageMode: WatchUsageMode = .companion
     /// The watch’s own urgent low alarm sounds through Silent Mode.
     var useCriticalAlertsWatch: Bool = false
+    /// kk-boost: whether the app should request iOS's Critical Alerts authorization, letting urgent alarms (e.g.
+    /// urgent-low glucose, not-looping) bypass Silent Mode and Do Not Disturb.
+    var useCriticalAlerts: Bool = false
+    /// kk-boost: whether a hardware volume-button press (while a critical alarm's own audio is sounding) snoozes that
+    /// alarm for 15 minutes. Off by default: an ordinary volume-down press (during a call, or adjusting media volume)
+    /// could otherwise silence a genuine urgent-low alarm without the user meaning to.
+    var useVolumeButtonSnooze: Bool = false
     var uploadWatchReadingsToNightscout: Bool = false
     /// The watch's battery in the Nightscout device status; off, as followers may see Nightscout.
     var watchBatteryToNightscout: Bool = false
@@ -355,6 +362,14 @@ extension TrioSettings: Decodable {
 
         if let useCriticalAlertsWatch = try? container.decode(Bool.self, forKey: .useCriticalAlertsWatch) {
             settings.useCriticalAlertsWatch = useCriticalAlertsWatch
+        }
+
+        if let useCriticalAlerts = try? container.decode(Bool.self, forKey: .useCriticalAlerts) {
+            settings.useCriticalAlerts = useCriticalAlerts
+        }
+
+        if let useVolumeButtonSnooze = try? container.decode(Bool.self, forKey: .useVolumeButtonSnooze) {
+            settings.useVolumeButtonSnooze = useVolumeButtonSnooze
         }
 
         if let value = try? container.decode(Bool.self, forKey: .uploadWatchReadingsToNightscout) {
