@@ -537,6 +537,8 @@ extension TrioRemoteControl.CommandType {
              .editMeal,
              .meal,
              .startOverride,
+             .startWeekendProfile,
+             .stopWeekendProfile,
              .tempTarget:
             return true
         case .deleteProfile,
