@@ -503,6 +503,29 @@ extension Treatments {
             }
         }
 
+        /// kk-boost: the bolus in up to three parts.
+        private var splitBolusRow: some View {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Split Bolus")
+                    Spacer()
+                    Picker("Split Bolus", selection: $state.splitParts) {
+                        Text("Off").tag(1)
+                        Text("2 Parts").tag(2)
+                        Text("3 Parts").tag(3)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 220)
+                    .labelsHidden()
+                }
+                if state.splitParts > 1 {
+                    Text("Each part starts 30 s after the one before has finished. No SMB or higher temp basal until the last part is with the pump. Stop on the home screen, or cancelling a part, stops the rest.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+
         var body: some View {
             ZStack(alignment: .center) {
                 VStack {
@@ -593,6 +616,9 @@ extension Treatments {
 
                             Section {
                                 bolusSection
+                                if state.canSplitBolus {
+                                    splitBolusRow
+                                }
                             }.listRowBackground(Color.chart)
 
                             treatmentButton
