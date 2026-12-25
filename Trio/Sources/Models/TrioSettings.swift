@@ -76,6 +76,9 @@ struct TrioSettings: JSON, Equatable, Encodable {
     /// alarm for 15 minutes. Off by default: an ordinary volume-down press (during a call, or adjusting media volume)
     /// could otherwise silence a genuine urgent-low alarm without the user meaning to.
     var useVolumeButtonSnooze: Bool = false
+    /// kk-boost: a bolus once a new pod runs (`PodChangeBolus`), of `podChangeBolusUnits`.
+    var podChangeBolusEnabled: Bool = false
+    var podChangeBolusUnits: Decimal = 0.3
     var uploadWatchReadingsToNightscout: Bool = false
     /// The watch's battery in the Nightscout device status; off, as followers may see Nightscout.
     var watchBatteryToNightscout: Bool = false
@@ -370,6 +373,14 @@ extension TrioSettings: Decodable {
 
         if let useVolumeButtonSnooze = try? container.decode(Bool.self, forKey: .useVolumeButtonSnooze) {
             settings.useVolumeButtonSnooze = useVolumeButtonSnooze
+        }
+
+        if let value = try? container.decode(Bool.self, forKey: .podChangeBolusEnabled) {
+            settings.podChangeBolusEnabled = value
+        }
+
+        if let value = try? container.decode(Decimal.self, forKey: .podChangeBolusUnits) {
+            settings.podChangeBolusUnits = min(max(value, 0.1), 0.5)
         }
 
         if let value = try? container.decode(Bool.self, forKey: .uploadWatchReadingsToNightscout) {
