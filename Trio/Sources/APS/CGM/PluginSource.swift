@@ -157,7 +157,7 @@ extension PluginSource: CGMManagerDelegate {
         await glucoseManager?.deleteGlucoseSource()
     }
 
-    func cgmManager(_: CGMManager, hasNew readingResult: CGMReadingResult) {
+    func cgmManager(_ manager: CGMManager, hasNew readingResult: CGMReadingResult) {
         processQueue.async { [weak self] in
             guard let self = self else { return }
 
@@ -168,6 +168,25 @@ extension PluginSource: CGMManagerDelegate {
                 self.glucoseManager?.newGlucoseFromCgmManager(newGlucose: glucose)
             case let .failure(error):
                 debug(.cgm, "CGM reading not usable: \(error.localizedDescription)")
+                // the sensor sent a value it marks unreliable: shown greyed, never used
+                if UnsureGlucoseStore.isEnabled,
+                   let source = manager as? UnreliableReadingSource,
+                   let reading = source.latestUnreliableReading
+                {
+                    UnsureGlucoseStore.shared.add(reading)
+                    debug(.cgm, "Reading \(reading.mgdl) mg/dL marked unreliable by the sensor: shown with a warning, not used")
+                }
+            }
+
+            // Jonas Björkert's patch (bjorkert/Trio patches/unreliable_glucose_upload.patch): the G7's unreliable
+            // readings, live and backfilled, to Nightscout for LoopFollow
+            if let g7 = manager as? G7CGMManager {
+                let unreliable = g7.takeUnreliableReadings()
+                if !unreliable.isEmpty, let settings = self.glucoseManager?.settingsManager?.settings,
+                   settings.isUploadEnabled, settings.uploadGlucose
+                {
+                    UnreliableGlucoseUploader.upload(unreliable.map { (date: $0.date, mgdl: Int($0.glucose)) })
+                }
             }
 
             self.glucoseManager?.reportCGMSensorObservation(self.currentSensorObservation())
@@ -361,5 +380,182 @@ extension PluginSource: CGMManagerDelegate {
 extension PluginSource {
     func sourceInfo() -> [String: Any]? {
         [GlucoseSourceKey.description.rawValue: "Plugin CGM source"]
+    }
+}
+
+/// A reading the sensor itself marks unreliable ("Brief sensor issue", 5 November: about 75 minutes of a workout
+/// for the third tester, with values that followed the trend). Never stored, looped on, alarmed on, uploaded or sent
+/// to Health: Home shows it greyed with a warning sign and the chart as hollow orange dots, so a workout isn't spent
+/// without any idea where glucose is going. Asked for by the first tester.
+struct UnsureGlucose: Codable, Equatable {
+    let date: Date
+    let mgdl: Int
+}
+
+/// A CGM whose sensor can send a value it marks unreliable, which the CGM then reports as not usable. Everything that
+/// shows such readings (Home, chart, watch, Nightscout) goes through this, so another CGM joins by conforming; the
+/// setting appears for every CGM that does.
+protocol UnreliableReadingSource {
+    /// The value behind the CGM's latest "not usable" result, when the sensor still sent one; nil otherwise.
+    var latestUnreliableReading: UnsureGlucose? { get }
+}
+
+/// Dexcom G7, ONE+ and Stelo, all through G7SensorKit: the sensor's algorithm state says whether its value is reliable.
+extension G7CGMManager: UnreliableReadingSource {
+    var latestUnreliableReading: UnsureGlucose? {
+        guard let message = latestReading, !message.hasReliableGlucose,
+              let glucose = message.glucose, let date = latestReadingTimestamp
+        else { return nil }
+        return UnsureGlucose(date: date, mgdl: Int(glucose))
+    }
+}
+
+final class UnsureGlucoseStore: ObservableObject {
+    static let shared = UnsureGlucoseStore()
+
+    /// Kept as long as the chart reaches back.
+    static let keep: TimeInterval = 24 * 60 * 60
+    /// Shown on Home and the watch while this fresh, as a reliable reading would be.
+    static let freshFor: TimeInterval = 12 * 60
+
+    /// The flagged readings, oldest first; kept across restarts and new builds.
+    @Published private(set) var readings: [UnsureGlucose] = [] {
+        didSet {
+            if let data = try? JSONEncoder().encode(readings) { UserDefaults.standard.set(data, forKey: Self.storageKey) }
+            snapshotLock.withLock { snapshotStorage = readings }
+        }
+    }
+
+    /// The readings for the watch's state, built off the main thread.
+    var snapshot: [UnsureGlucose] { snapshotLock.withLock { snapshotStorage } }
+    private let snapshotLock = NSLock()
+    private var snapshotStorage: [UnsureGlucose] = []
+
+    private static let storageKey = "trio.unsureGlucose"
+
+    /// "Show Unreliable Sensor Readings" on the CGM page; off unless turned on. Off, none are kept, shown or uploaded,
+    /// and the watch, told with every state update, shows none of its own either.
+    static let enabledKey = "trio.showUnreliableReadings"
+    /// Before 11 November the setting was "Show Unreliable G7 Readings" under this key; its value carries over once.
+    private static let oldEnabledKey = "trio.showUnreliableG7"
+    static var isEnabled: Bool {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: enabledKey) == nil, let old = defaults.object(forKey: oldEnabledKey) as? Bool {
+            defaults.set(old, forKey: enabledKey)
+            defaults.removeObject(forKey: oldEnabledKey)
+        }
+        return defaults.bool(forKey: enabledKey)
+    }
+
+    /// Turning it off drops what is kept; either way the empty set tells the watch at once.
+    func setEnabled(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: Self.enabledKey)
+        DispatchQueue.main.async { self.readings = [] }
+    }
+
+    init() {
+        guard Self.isEnabled else {
+            UserDefaults.standard.removeObject(forKey: Self.storageKey)
+            return
+        }
+        if let data = UserDefaults.standard.data(forKey: Self.storageKey),
+           let saved = try? JSONDecoder().decode([UnsureGlucose].self, from: data)
+        {
+            let now = Date()
+            readings = saved.filter { now.timeIntervalSince($0.date) < Self.keep }
+            // an initializer's own assignment calls no didSet
+            snapshotStorage = readings
+        }
+    }
+
+    var latest: UnsureGlucose? { readings.last }
+
+    /// The newest flagged reading while fresh and newer than the newest reliable one.
+    func current(after reliable: Date?, now: Date = Date()) -> UnsureGlucose? {
+        // `>` before `<`: SwiftFormat 0.47 read "< Self.freshFor, latest.date > (" as generic brackets and broke the line
+        guard let latest, latest.date > reliable ?? .distantPast,
+              now.timeIntervalSince(latest.date) < Self.freshFor
+        else { return nil }
+        return latest
+    }
+
+    func add(_ reading: UnsureGlucose) {
+        guard Self.isEnabled else { return }
+        DispatchQueue.main.async {
+            guard !self.readings.contains(where: { abs($0.date.timeIntervalSince(reading.date)) < 60 }) else { return }
+            let now = Date()
+            self.readings = (self.readings + [reading])
+                .filter { now.timeIntervalSince($0.date) < Self.keep }
+                .sorted { $0.date < $1.date }
+        }
+    }
+}
+
+/// Uploads the G7 readings the sensor marks unreliable, live and backfilled, as "Unreliable Glucose" treatments, which
+/// LoopFollow shows as hollow orange dots. Trio itself never stores, shows or uses them.
+enum UnreliableGlucoseUploader {
+    private static let uploadedKey = "trio.unreliableGlucoseUploadedDates"
+    private static let remembered: TimeInterval = 24 * 60 * 60
+
+    private struct Treatment: Encodable {
+        let eventType = "Unreliable Glucose"
+        let enteredBy = "Trio"
+        let glucoseType = "Sensor"
+        let units = "mg/dl"
+        let glucose: Int
+        let notes: String
+        let created_at: String
+    }
+
+    /// Called on PluginSource's process queue only.
+    static func upload(_ readings: [(date: Date, mgdl: Int)]) {
+        let cutoff = Date().addingTimeInterval(-remembered).timeIntervalSince1970
+        var uploaded = Set((UserDefaults.standard.array(forKey: uploadedKey) as? [Double] ?? []).filter { $0 > cutoff })
+
+        var fresh: [(date: Date, mgdl: Int)] = []
+        for reading in readings.sorted(by: { $0.date < $1.date }) {
+            let seconds = reading.date.timeIntervalSince1970.rounded()
+            guard seconds > cutoff, uploaded.insert(seconds).inserted else { continue }
+            fresh.append(reading)
+        }
+        UserDefaults.standard.set(Array(uploaded), forKey: uploadedKey)
+        guard !fresh.isEmpty else { return }
+
+        let keychain = BaseKeychain()
+        guard let urlString = keychain.getValue(String.self, forKey: NightscoutConfig.Config.urlKey),
+              let url = URL(string: urlString),
+              let secret = keychain.getValue(String.self, forKey: NightscoutConfig.Config.secretKey)
+        else {
+            debug(.nightscout, "Unreliable G7 readings not uploaded: Nightscout is not configured")
+            return
+        }
+
+        let formatter = ISO8601DateFormatter()
+        let treatments = fresh.map {
+            Treatment(
+                glucose: $0.mgdl,
+                notes: "Unreliable reading (sensor issue): \($0.mgdl) mg/dL",
+                created_at: formatter.string(from: $0.date)
+            )
+        }
+        let summary = fresh.map { "\($0.mgdl)" }.joined(separator: ", ")
+
+        Task.detached(priority: .utility) {
+            do {
+                var request = URLRequest(url: url.appendingPathComponent("api/v1/treatments.json"))
+                request.httpMethod = "POST"
+                request.timeoutInterval = 30
+                request.addValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.addValue(secret.sha1(), forHTTPHeaderField: "api-secret")
+                request.httpBody = try JSONEncoder().encode(treatments)
+                let (_, response) = try await URLSession.shared.data(for: request)
+                guard let http = response as? HTTPURLResponse, 200 ..< 300 ~= http.statusCode else {
+                    throw URLError(.badServerResponse)
+                }
+                debug(.nightscout, "Uploaded unreliable G7 readings: \(summary) mg/dL")
+            } catch {
+                debug(.nightscout, "Unreliable G7 reading upload failed: \(error.localizedDescription)")
+            }
+        }
     }
 }
