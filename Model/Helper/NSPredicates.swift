@@ -63,6 +63,11 @@ extension Date {
     static var threeMonthsAgo: Date {
         Calendar.current.date(byAdding: .month, value: -3, to: Date())!
     }
+
+    /// kk-boost placement log: how far back its list goes.
+    static var sixMonthsAgo: Date {
+        Calendar.current.date(byAdding: .month, value: -6, to: Date())!
+    }
 }
 
 extension NSPredicate {

@@ -21,6 +21,14 @@ extension Formatter {
         return formatter
     }()
 
+    /// kk-boost placement log: the day of a placement.
+    static let placementLogDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .none
+        return formatter
+    }()
+
     static let integerFormatter: NumberFormatter = {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
