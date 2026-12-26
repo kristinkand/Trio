@@ -909,6 +909,19 @@ final class BaseAPSManager: APSManager, Injectable {
             throw APSError.manualBasalTemp(message: "Loop not possible during the manual basal temp")
         }
 
+        // kk-boost: while a split bolus runs, the loop sees only its parts given so far and would add insulin for the
+        // rest: no SMB and no temp basal above zero until its last part is with the pump. A zero temp still goes.
+        if SplitBolusGate.isRunning {
+            let (rate, duration, _) = values
+            if let rate, let duration, rate.decimalValue == 0 {
+                try await performBasal(pump: pump, rate: rate, duration: duration)
+                info(.loop, "Zero temp enacted during a split bolus; no SMB")
+                return true
+            }
+            info(.loop, "Determination not enacted: a split bolus is under way")
+            return false
+        }
+
         let (rateDecimal, durationInSeconds, smbToDeliver) = values
 
         if let rate = rateDecimal, let duration = durationInSeconds {
