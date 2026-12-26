@@ -3066,6 +3066,10 @@ extension UntetheredWatchManager: CGMManagerDelegate {
     static let prefetchAfterReadingWithin: TimeInterval = 11 * 60
     /// The newest reading the watch read from the sensor itself in this session, or the session's start.
     var ownReadingAt: Date? { UserDefaults.standard.object(forKey: Self.ownReadingAtKey) as? Date }
+    /// c384: the newest reading the watch read itself in watch mode, never a session's start or end: `ownReadingAt`
+    /// starts at those for the warning's count, and a start's sensor check took it for a reading.
+    static let realOwnReadingAtKey = "untethered.realOwnReadingAt"
+    var realOwnReadingAt: Date? { UserDefaults.standard.object(forKey: Self.realOwnReadingAtKey) as? Date }
     /// No reading of its own for this long while looping on the phone's: the watch's sensor link is broken, and
     /// without the phone there would be no readings at all.
     static let ownReadingWarnAfter: TimeInterval = 20 * 60
@@ -3074,6 +3078,7 @@ extension UntetheredWatchManager: CGMManagerDelegate {
     /// A reading from the sensor itself, also one a phone reading already stands for: the watch's link works.
     private func noteOwnReading(_ date: Date) {
         if date > (ownReadingAt ?? .distantPast) { UserDefaults.standard.set(date, forKey: Self.ownReadingAtKey) }
+        if date > (realOwnReadingAt ?? .distantPast) { UserDefaults.standard.set(date, forKey: Self.realOwnReadingAtKey) }
         guard readingsFromPhoneSince != nil else { return }
         readingsFromPhoneSince = nil
         Self.lastAlarm["ownSensor"] = nil
@@ -3293,12 +3298,18 @@ extension UntetheredWatchManager {
         // looping on the phone's readings hides a broken link of the watch's own: said after 20 minutes
         if readingsFromPhoneSince != nil, let own = ownReadingAt, now.timeIntervalSince(own) > Self.ownReadingWarnAfter {
             let minutes = Int(now.timeIntervalSince(own) / 60)
+            // c384: the reason, when it's the sensor refusing the watch: moving closer or reopening Trio doesn't help
+            let refused = data.lastError == Self.sensorRefusalMessage || Self.onMain { WatchCGMHost.shared.isPairingBroken }
             alarm(
                 "ownSensor",
                 title: String(localized: "Watch Not Reading the Sensor"),
-                body: String(
-                    localized: "The watch has had no sensor reading of its own for \(minutes) minutes and loops on the iPhone's. Without the iPhone it would have none: keep the watch near the sensor, or open Trio on the watch to reconnect."
-                ),
+                body: refused
+                    ? String(
+                        localized: "The watch has had no sensor reading of its own for \(minutes) minutes and loops on the iPhone's: the sensor refuses the watch's pairing. On the watch, forget the DXCM device in Settings › Bluetooth, then pair again in Trio."
+                    )
+                    : String(
+                        localized: "The watch has had no sensor reading of its own for \(minutes) minutes and loops on the iPhone's. Without the iPhone it would have none: keep the watch near the sensor, or open Trio on the watch to reconnect."
+                    ),
                 every: 30 * 60
             )
         }
