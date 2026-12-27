@@ -109,6 +109,7 @@ final class BaseGlucoseStorage: GlucoseStorage, Injectable {
                     "\(name): \(clamped.count - filteredGlucose.count) of \(clamped.count) readings left out (deleted, or within 3.5 min of a stored reading)"
                 )
             }
+            if storeState { self.sensorChangeStorage.storeSensorChanges(from: clamped) }
             guard !filteredGlucose.isEmpty else { return }
 
             do {
@@ -121,7 +122,6 @@ final class BaseGlucoseStorage: GlucoseStorage, Injectable {
                 )
             }
 
-            if storeState { self.storeCGMState(filteredGlucose) }
         }
     }
 
