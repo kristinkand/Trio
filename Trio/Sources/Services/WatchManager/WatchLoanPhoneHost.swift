@@ -150,6 +150,8 @@ final class BaseWatchLoanPhoneHost: WatchLoanPhoneHost, Injectable {
         let adjustments = try await activeAdjustments()
         let appBuild = WatchLoanSnapshot.appBuild(Bundle.main.infoDictionary)
 
+        var guardHistory: WatchLoanRemoteGuard.PhoneHistory?
+        if remoteControlAccess() != nil { guardHistory = try await remoteGuardHistory() }
         return WatchLoanSnapshot(
             versions: WatchLoanSnapshot.Versions(
                 schema: WatchLoanSnapshot.currentSchemaVersion,
@@ -194,8 +196,54 @@ final class BaseWatchLoanPhoneHost: WatchLoanPhoneHost, Injectable {
             smootherState: settings.smoothGlucose ? BaseFetchGlucoseManager.smootherState() : nil,
             tempTargetPresets: try await tempTargetPresets(),
             overridePresets: try await overridePresets(),
-            nightscout: nightscoutAccess(settings)
+            nightscout: nightscoutAccess(settings),
+            remoteControl: remoteControlAccess(),
+            remoteGuardHistory: guardHistory
         )
+    }
+
+    /// As the phone's remote treatment guard reads them (`TrioRemoteControl.treatmentGuardRejection`).
+    private func remoteGuardHistory() async throws -> WatchLoanRemoteGuard.PhoneHistory {
+        let now = Date()
+        let since = now.addingTimeInterval(-RemoteTreatmentGuard.lookback)
+        let objectIds = NightscoutObjectIdStore.shared.snapshot()
+        let boluses = try await TrioRemoteControl.fetchTreatmentGuardBoluses(
+            since: since,
+            objectIds: objectIds,
+            context: makeContext()
+        )
+        let carbs = try await TrioRemoteControl.fetchTreatmentGuardCarbEntries(
+            since: since,
+            objectIds: objectIds,
+            context: makeContext()
+        )
+        func item(_ candidate: RemoteTreatmentGuard.Candidate) -> WatchLoanRemoteGuard.PhoneHistory.Item {
+            .init(date: candidate.date, amount: candidate.amount, nightscoutId: candidate.nightscoutId, createdAt: candidate.createdAt)
+        }
+        // with the pump's bolus in progress and the remote bolus not in the history yet, as the phone's guard counts them
+        let remote = TrioApp.resolver.resolve(TrioRemoteControl.self)
+        let bolusCandidates = RemoteTreatmentGuard.bolusCandidates(
+            stored: boluses,
+            pumpBolusInProgress: remote?.pumpBolusInProgress(),
+            pendingRemoteBolus: remote?.pendingRemoteBolus,
+            now: now
+        )
+        return WatchLoanRemoteGuard.PhoneHistory(
+            boluses: bolusCandidates.map(item),
+            carbs: carbs.map(item),
+            markerRuleStart: objectIds.firstRecordedAt,
+            isUploadEnabled: settingsManager.settings.isUploadEnabled,
+            takenAt: now
+        )
+    }
+
+    /// Remote control's shared secret when remote control is on: the watch opens with it the commands LoopFollow sends
+    /// straight to it while it holds the pump.
+    private func remoteControlAccess() -> WatchLoanSnapshot.RemoteControlAccess? {
+        guard UserDefaults.standard.bool(forKey: "isTrioRemoteControlEnabled"),
+              let secret = UserDefaults.standard.string(forKey: "trioRemoteControlSharedSecret"), !secret.isEmpty
+        else { return nil }
+        return WatchLoanSnapshot.RemoteControlAccess(sharedSecret: secret)
     }
 
     /// The watch uploads to Nightscout itself while it holds the pump, when this phone uploads: the site and the SHA-1

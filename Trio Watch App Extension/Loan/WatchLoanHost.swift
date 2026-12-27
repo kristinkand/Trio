@@ -182,6 +182,11 @@ final class NoBackgroundActivity: LoanBackgroundActivity {
     @ObservationIgnored var pendingPhoneReadings: [BloodGlucose] = []
     @ObservationIgnored var phoneReadingTimer: Task<Void, Never>?
     @ObservationIgnored private var inbox = WatchLoanInbox()
+    /// Remote commands that came straight from the sender and through the phone, so one copy runs
+    /// (`WatchLoanHost+RemoteCommands`).
+    @ObservationIgnored var remoteLedger = WatchLoanRemoteLedger()
+    /// The saved ledger couldn't be read: a copy straight from the sender is left to the phone.
+    @ObservationIgnored var remoteLedgerUnreadable = false
     @ObservationIgnored private var snapshotParts = WatchLoanSnapshotAssembler()
     @ObservationIgnored private var tail: Task<Void, Never>?
     @ObservationIgnored private var followUps: [WatchSideLoanEvent] = []
@@ -217,6 +222,8 @@ final class NoBackgroundActivity: LoanBackgroundActivity {
         var cycleInfo: WatchLoanCycleInfo?
         var intents: [WatchDoseIntent] = []
         var inbox: WatchLoanInbox?
+        var remoteLedger: WatchLoanRemoteLedger?
+        var remoteLedgerUnreadable = false
         var snapshot: WatchLoanSnapshot?
     }
 
@@ -235,6 +242,12 @@ final class NoBackgroundActivity: LoanBackgroundActivity {
                 saved.cycleInfo = try files.load(WatchLoanCycleInfo.self, from: .cycle)
                 saved.intents = try files.load([WatchDoseIntent].self, from: .intent) ?? []
                 saved.inbox = try files.load(WatchLoanInbox.self, from: .inbox)
+                do {
+                    saved.remoteLedger = try files.load(WatchLoanRemoteLedger.self, from: .remoteCommands)
+                } catch {
+                    WatchLogger.shared.error(.treatments, "Remote commands can't be read", error: error)
+                    saved.remoteLedgerUnreadable = true
+                }
                 saved.snapshot = try files.read(.snapshot).map { try WatchLoanSnapshot.decode($0) }
             } catch {
                 WatchLogger.shared.error(.loop, "Watch loan files can't be read", error: error)
@@ -252,6 +265,8 @@ final class NoBackgroundActivity: LoanBackgroundActivity {
         cycleInfo = saved.cycleInfo ?? WatchLoanCycleInfo()
         intents = saved.intents
         inbox = saved.inbox ?? WatchLoanInbox()
+        remoteLedger = saved.remoteLedger ?? WatchLoanRemoteLedger()
+        remoteLedgerUnreadable = saved.remoteLedgerUnreadable
         snapshot = saved.snapshot
         alerts.pumpKind = Self.pumpKind(saved.snapshot)
         loop.lastCycleAt = cycleInfo.lastCycleAt
@@ -730,6 +745,12 @@ final class NoBackgroundActivity: LoanBackgroundActivity {
     }
 
     private func receiveHeld(_ payload: [String: Any]) async -> Bool {
+        if let data = payload[WatchLoanWireKey.remoteCommandSeen] as? Data {
+            if let seen = try? JSONDecoder().decode(WatchLoanRemoteCommandSeen.self, from: data), seen.epoch == state.epoch {
+                await remoteCommandSeenByPhone(seen.key)
+            }
+            return true
+        }
         if let data = payload[WatchLoanWireKey.phoneReadings] as? Data {
             if let sent = try? WatchLoanPhoneReadings.decode(data), sent.epoch == state.epoch {
                 await receivePhoneReadings(sent.readings)
