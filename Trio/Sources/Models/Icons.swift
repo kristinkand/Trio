@@ -30,6 +30,7 @@ enum Icon_: String, CaseIterable, Identifiable {
         case .catWithPod,
              .catWithPodWhite: .catWithPod
         case .wilford: .diabeetus
+        case .elmo: .elmo
         }
     }
 
@@ -40,6 +41,7 @@ enum Icon_: String, CaseIterable, Identifiable {
              .wilford: .light
         case .trioBlack: .dark
         case .catWithPod,
+             .elmo,
              .trioColorBG: .color
         case .liqglass: .liquidGlass
         case .trioWhiteShadow: .shadow
@@ -62,6 +64,8 @@ enum IconDesign: CaseIterable, Identifiable {
     case trio
     case catWithPod
     case diabeetus
+    // boost's own icon
+    case elmo
 
     var id: Self { self }
 
@@ -70,6 +74,7 @@ enum IconDesign: CaseIterable, Identifiable {
         case .trio: String(localized: "Trio", comment: "App icon design")
         case .catWithPod: String(localized: "Cat with Pod", comment: "App icon design")
         case .diabeetus: String(localized: "Diabeetus", comment: "App icon design")
+        case .elmo: String(localized: "Elmo", comment: "App icon design")
         }
     }
 
