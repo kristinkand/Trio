@@ -207,6 +207,11 @@ extension UntetheredWatchManager {
                     let rate = determination.rate.map { "\($0) U/h" } ?? "-"
                     let smb = determination.units.map { "\($0) U" } ?? "-"
                     let battery = Self.batteryText
+                    // c388: the watch's battery to the iPhone with each loop, for the iPhone's Nightscout status (when
+                    // it changed, or every 30 minutes). On 26 December (fourth tester) the watch was charging from
+                    // 9:20 PM and LoopFollow still showed its 30 % without ⚡ at 9:45: in watch mode the report went
+                    // only with the watch's own sensor readings
+                    WatchBatteryReport.sendIfChanged()
                     Task {
                         await WatchLogger.shared.log(
                             "⌚️ Untethered loop: BG \(determination.bg ?? 0), temp \(rate), SMB \(smb), battery \(battery)",
