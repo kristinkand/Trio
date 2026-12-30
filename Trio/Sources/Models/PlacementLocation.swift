@@ -36,18 +36,19 @@ enum PlacementLocation: String, CaseIterable, Identifiable, Codable {
     case upperArmLeft
     case upperArmRight
     case abdomenLeftHigh
+    case abdomenLeftMiddle
     case abdomenLeftLow
-    /// Between left and right (around the navel line), for the pump.
-    case abdomenMiddle
     case abdomenRightHigh
+    case abdomenRightMiddle
     case abdomenRightLow
     /// Sensor-only abdomen placement. Unlike the four pump abdomen quadrants above, sensors don't
     /// need that level of rotation detail, so this is a single, undivided "Abdomen" option.
     case abdomenSensor
     case buttockLeftHigh
+    case buttockLeftMiddle
     case buttockLeftLow
-    case buttockMiddle
     case buttockRightHigh
+    case buttockRightMiddle
     case buttockRightLow
     case thighLeftTop
     case thighLeftInner
@@ -55,6 +56,10 @@ enum PlacementLocation: String, CaseIterable, Identifiable, Codable {
     case thighRightTop
     case thighRightInner
     case thighRightOuter
+    /// Earlier single "Middle" between left and right (23 Dec). Kept so entries saved with it still show
+    /// as they were; no longer offered for new entries (`isOffered`).
+    case abdomenMiddle
+    case buttockMiddle
 
     var id: String { rawValue }
 
@@ -64,16 +69,20 @@ enum PlacementLocation: String, CaseIterable, Identifiable, Codable {
              .upperArmRight:
             return .upperArm
         case .abdomenLeftHigh,
+             .abdomenLeftMiddle,
              .abdomenLeftLow,
              .abdomenMiddle,
              .abdomenRightHigh,
+             .abdomenRightMiddle,
              .abdomenRightLow,
              .abdomenSensor:
             return .abdomen
         case .buttockLeftHigh,
+             .buttockLeftMiddle,
              .buttockLeftLow,
              .buttockMiddle,
              .buttockRightHigh,
+             .buttockRightMiddle,
              .buttockRightLow:
             return .buttocks
         case .thighLeftInner,
@@ -91,15 +100,19 @@ enum PlacementLocation: String, CaseIterable, Identifiable, Codable {
         case .upperArmLeft: return String(localized: "Left", comment: "Placement location")
         case .upperArmRight: return String(localized: "Right", comment: "Placement location")
         case .abdomenLeftHigh: return String(localized: "Left High", comment: "Placement location")
+        case .abdomenLeftMiddle: return String(localized: "Left Middle", comment: "Placement location")
         case .abdomenLeftLow: return String(localized: "Left Low", comment: "Placement location")
         case .abdomenMiddle: return String(localized: "Middle", comment: "Placement location")
         case .abdomenRightHigh: return String(localized: "Right High", comment: "Placement location")
+        case .abdomenRightMiddle: return String(localized: "Right Middle", comment: "Placement location")
         case .abdomenRightLow: return String(localized: "Right Low", comment: "Placement location")
         case .abdomenSensor: return String(localized: "Abdomen", comment: "Placement location")
         case .buttockLeftHigh: return String(localized: "Left High", comment: "Placement location")
+        case .buttockLeftMiddle: return String(localized: "Left Middle", comment: "Placement location")
         case .buttockLeftLow: return String(localized: "Left Low", comment: "Placement location")
         case .buttockMiddle: return String(localized: "Middle", comment: "Placement location")
         case .buttockRightHigh: return String(localized: "Right High", comment: "Placement location")
+        case .buttockRightMiddle: return String(localized: "Right Middle", comment: "Placement location")
         case .buttockRightLow: return String(localized: "Right Low", comment: "Placement location")
         case .thighLeftTop: return String(localized: "Left Top", comment: "Placement location")
         case .thighLeftInner: return String(localized: "Left Inner", comment: "Placement location")
@@ -123,9 +136,11 @@ enum PlacementLocation: String, CaseIterable, Identifiable, Codable {
     var deviceTypes: Set<PlacementDeviceType> {
         switch self {
         case .abdomenLeftHigh,
+             .abdomenLeftMiddle,
              .abdomenLeftLow,
              .abdomenMiddle,
              .abdomenRightHigh,
+             .abdomenRightMiddle,
              .abdomenRightLow:
             return [.pump]
         case .abdomenSensor:
@@ -135,7 +150,13 @@ enum PlacementLocation: String, CaseIterable, Identifiable, Codable {
         }
     }
 
+    /// The earlier single Middle is only shown for entries saved with it.
+    var isOffered: Bool {
+        self != .abdomenMiddle && self != .buttockMiddle
+    }
+
+    /// The choices for a new entry: per side High, Middle, Low.
     static func locations(in region: PlacementBodyRegion, for deviceType: PlacementDeviceType) -> [PlacementLocation] {
-        allCases.filter { $0.region == region && $0.deviceTypes.contains(deviceType) }
+        allCases.filter { $0.isOffered && $0.region == region && $0.deviceTypes.contains(deviceType) }
     }
 }
