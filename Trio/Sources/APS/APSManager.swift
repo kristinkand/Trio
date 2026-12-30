@@ -761,7 +761,7 @@ final class BaseAPSManager: APSManager, Injectable {
         debug(.bolus, "Enacting bolus \(roundedAmount) U, \(isSMB ? "automatic" : "manual")")
 
         do {
-            try await pump.enactBolus(units: roundedAmount, automatic: isSMB)
+            try await pump.enactBolus(doseId: UUID(), units: roundedAmount, automatic: isSMB)
             // kk-boost: the last part of a split bolus is with the pump: the loop that follows counts all of it
             if let splitPart { SplitBolusGate.partStarted(splitPart) }
             info(.bolus, "Bolus enacted: \(roundedAmount) U, \(isSMB ? "automatic" : "manual")")
@@ -909,12 +909,13 @@ final class BaseAPSManager: APSManager, Injectable {
             throw APSError.manualBasalTemp(message: "Loop not possible during the manual basal temp")
         }
 
+        let (rateDecimal, durationInSeconds, smbToDeliver, tempBasalDoseId, smbDoseId) = values
+
         // kk-boost: while a split bolus runs, the loop sees only its parts given so far and would add insulin for the
         // rest: no SMB and no temp basal above zero until its last part is with the pump. A zero temp still goes.
         if SplitBolusGate.isRunning {
-            let (rate, duration, _) = values
-            if let rate, let duration, rate.decimalValue == 0 {
-                try await performBasal(pump: pump, rate: rate, duration: duration)
+            if let rate = rateDecimal, let duration = durationInSeconds, rate.decimalValue == 0 {
+                try await performBasal(pump: pump, doseId: tempBasalDoseId, rate: rate, duration: duration)
                 info(.loop, "Zero temp enacted during a split bolus; no SMB")
                 return true
             }
@@ -922,16 +923,14 @@ final class BaseAPSManager: APSManager, Injectable {
             return false
         }
 
-        let (rateDecimal, durationInSeconds, smbToDeliver) = values
-
         if let rate = rateDecimal, let duration = durationInSeconds {
-            try await performBasal(pump: pump, rate: rate, duration: duration)
+            try await performBasal(pump: pump, doseId: tempBasalDoseId, rate: rate, duration: duration)
             info(.loop, "Temp basal enacted: \(rate) U/h for \(Int(duration / 60)) min")
         }
 
         // only perform a bolus if smbToDeliver is > 0
         if let smb = smbToDeliver, smb.compare(NSDecimalNumber(value: 0)) == .orderedDescending {
-            try await performBolus(pump: pump, smbToDeliver: smb)
+            try await performBolus(pump: pump, doseId: smbDoseId, smbToDeliver: smb)
             info(.loop, "SMB enacted: \(smb) U")
         }
         return true
@@ -939,7 +938,7 @@ final class BaseAPSManager: APSManager, Injectable {
 
     /// Temp basal and SMB of the determination with this id; nil if it wasn't saved or was already enacted.
     static func dosingValues(ofDeterminationWithID id: UUID, on context: NSManagedObjectContext) async throws
-        -> (NSDecimalNumber?, TimeInterval?, NSDecimalNumber?)?
+        -> (NSDecimalNumber?, TimeInterval?, NSDecimalNumber?, UUID, UUID)?
     {
         try await context.perform {
             let request = OrefDetermination.fetchRequest() as NSFetchRequest<OrefDetermination>
@@ -951,22 +950,22 @@ final class BaseAPSManager: APSManager, Injectable {
             let duration = determination.duration.flatMap { TimeInterval(truncating: $0) * 60 }
             let smbToDeliver = determination.smbToDeliver ?? 0
 
-            return (rate, duration, smbToDeliver)
+            return (rate, duration, smbToDeliver, determination.tempBasalDoseId ?? UUID(), determination.smbDoseId ?? UUID())
         }
     }
 
-    private func performBasal(pump: PumpManager, rate: NSDecimalNumber, duration: TimeInterval) async throws {
+    private func performBasal(pump: PumpManager, doseId: UUID, rate: NSDecimalNumber, duration: TimeInterval) async throws {
         // the algorithm already floored this against the pump's own table, so don't floor it
         // again here: the Decimal -> Double hop can land a hair low and cost a whole increment
         let unitsPerHour = rate.decimalValue.nearestDouble
         if pump.roundToSupportedBasalRate(unitsPerHour: unitsPerHour) != unitsPerHour {
             debug(.pump, "Temp basal \(unitsPerHour) U/h is not on the pump's rate table")
         }
-        try await pump.enactTempBasal(unitsPerHour: unitsPerHour, for: duration)
+        try await pump.enactTempBasal(doseId: doseId, unitsPerHour: unitsPerHour, for: duration)
     }
 
-    private func performBolus(pump: PumpManager, smbToDeliver: NSDecimalNumber) async throws {
-        try await pump.enactBolus(units: smbToDeliver.decimalValue.nearestDouble, automatic: true)
+    private func performBolus(pump: PumpManager, doseId: UUID, smbToDeliver: NSDecimalNumber) async throws {
+        try await pump.enactBolus(doseId: doseId, units: smbToDeliver.decimalValue.nearestDouble, automatic: true)
         bolusProgress.send(0)
     }
 
@@ -1178,9 +1177,9 @@ final class BaseAPSManager: APSManager, Injectable {
 }
 
 private extension PumpManager {
-    func enactTempBasal(unitsPerHour: Double, for duration: TimeInterval) async throws {
+    func enactTempBasal(doseId: UUID, unitsPerHour: Double, for duration: TimeInterval) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            self.enactTempBasal(decisionId: nil, unitsPerHour: unitsPerHour, for: duration) { error in
+            self.enactTempBasal(doseId: doseId, unitsPerHour: unitsPerHour, for: duration) { error in
                 if let error = error {
                     debug(.pump, "Temp basal command failed: \(unitsPerHour) U/h for \(Int(duration / 60)) min")
                     continuation.resume(throwing: error)
@@ -1191,11 +1190,11 @@ private extension PumpManager {
         }
     }
 
-    func enactBolus(units: Double, automatic: Bool) async throws {
+    func enactBolus(doseId: UUID, units: Double, automatic: Bool) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let automaticValue = automatic ? BolusActivationType.automatic : BolusActivationType.manualRecommendationAccepted
 
-            self.enactBolus(decisionId: nil, units: units, activationType: automaticValue) { error in
+            self.enactBolus(doseId: doseId, units: units, activationType: automaticValue) { error in
                 if let error = error {
                     debug(.pump, "Bolus command failed: \(units) U")
                     continuation.resume(throwing: error)
@@ -1241,7 +1240,7 @@ extension BaseAPSManager: SettingsObserver {
         guard case let .tempBasal(dose) = pump.status.basalDeliveryState, dose.automatic ?? true else { return }
 
         do {
-            try await pump.enactTempBasal(unitsPerHour: 0, for: 0)
+            try await pump.enactTempBasal(doseId: UUID(), unitsPerHour: 0, for: 0)
             info(.pump, "Temp basal cancelled for basal testing")
         } catch {
             warning(.pump, "Cancelling temp basal for basal testing failed", error: error)
