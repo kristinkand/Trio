@@ -1225,12 +1225,10 @@ struct SleighRideOverlay: View {
         }
     }
 
-    /// Winter look: the skier emoji, on its skis just above the curve. Apple's skier goes down to the left; turned, it
-    /// goes the way the curve runs.
+    /// Winter look: the skier emoji as Apple draws it, on its skis just above the curve, going the way the curve runs.
     private var skier: some View {
         Text("⛷️")
             .font(.system(size: 18))
-            .scaleEffect(x: -1, y: 1)
             .fixedSize()
             .offset(y: -11)
     }
