@@ -74,7 +74,9 @@ enum BolusCalculator {
             }
             // don't recommend insulin when current glucose or minPredBG is < 54 or last sucessful loop was over 15
             // minutes ago
-            guard input.currentBG >= 54, input.minPredBG >= 54, !isLoopStale else { return (factored, superBolus, 0) }
+            // dev #1951: smoothing lags a fast drop, so the raw reading also counts
+            guard min(input.currentBG, input.rawBG ?? input.currentBG) >= 54, input.minPredBG >= 54, !isLoopStale
+            else { return (factored, superBolus, 0) }
             // no negative insulin, not above maxBolus or what maxIOB leaves, rounded to the bolus increment
             var insulin = max(factored, 0)
             insulin = min(insulin, input.maxBolus)
@@ -198,6 +200,7 @@ struct CalculationInput: Sendable {
     let maxIOB: Decimal // Maximum allowed IOB to be used for rec. bolus calculation
     let maxCOB: Decimal // Maximum allowed COB to be used for rec. bolus calculation
     let minPredBG: Decimal // Minimum Predicted Glucose determined by Oref
+    var rawBG: Decimal? = nil // Unsmoothed current glucose; currentBG is smoothed when smoothing is on
     let lastLoopDate: Date // Date at which loop last completed successfully
     /// c330: oref's eventual BG from the last loop (0 = none: the calculator's own way only)
     var eventualBG: Decimal = 0
