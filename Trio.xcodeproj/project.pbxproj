@@ -7,6 +7,26 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		EF3642375AFFC1F2C5028588 /* APNSJWTManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81DC8A2D186FBC8D4F0A108B /* APNSJWTManagerTests.swift */; };
+		24E314C077D7D5045FC5350A /* AppVersionCheckerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFCAE7358955F770ACC17078 /* AppVersionCheckerTests.swift */; };
+		4DA0B2DEF38F4A32377BCBE5 /* BoostLieInStepFeedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8634AF6202484AE2D95BEA97 /* BoostLieInStepFeedTests.swift */; };
+		D6E036962DDA774740CF1A8F /* BoostRecordLiveActivityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED44BE85F46180773F16A9F3 /* BoostRecordLiveActivityTests.swift */; };
+		AD9F5740F874EA369B8777D6 /* BoostRecordTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16A62FA427B48AD8A11AA29A /* BoostRecordTests.swift */; };
+		D760D1F064DADC7A22357C9F /* BoostSettingsMatrixTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 834972F288FD5B7DFF1CCEF3 /* BoostSettingsMatrixTests.swift */; };
+		0FD30740FD79E983ABF936E7 /* BoostStepBlendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45547FD0BB765C75D654EA5E /* BoostStepBlendTests.swift */; };
+		C6C48C60EAB75502B5C3A3F0 /* BoostStepReadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88B583E277B7BC5D4F44246D /* BoostStepReadTests.swift */; };
+		75A6721A5B74291586448BF3 /* CriticalAlertAudioPlayerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB6130E364105590B7B18212 /* CriticalAlertAudioPlayerTests.swift */; };
+		B96ADC026BA175C14DF687EF /* GarminActivityStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 096919FF580E847CC40D5A7D /* GarminActivityStoreTests.swift */; };
+		5445FB7611487BC2871A2A3B /* IOBFormattingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A737B6C2F5F17FDCA89CD4 /* IOBFormattingTests.swift */; };
+		E01F0C11470D9531EE783373 /* BoostPreMealTargetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDD7BD7EA24825F697EF3298 /* BoostPreMealTargetTests.swift */; };
+		AF12CF7A7BAFF64E2AF6C8D3 /* BoostV1DeterminationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 525EACF65686757E9A56AC2C /* BoostV1DeterminationTests.swift */; };
+		287A0DA6AE4BA7082907F946 /* UntetheredNightscoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80013E6FFD45BAFC585177E6 /* UntetheredNightscoutTests.swift */; };
+		CEDDBA77C6C337051EFA6ACE /* PhonePedometerFeedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 431E0FEA6A65140865384728 /* PhonePedometerFeedTests.swift */; };
+		D8425E3A11A8FE8376A30735 /* RemoteTreatmentGuardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F889267D45FF4BBD94F2442 /* RemoteTreatmentGuardTests.swift */; };
+		941D46EF6DDE1E7D09F9379F /* SecureMessengerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 690BF31348472D7D79EF5B54 /* SecureMessengerTests.swift */; };
+		94475E7BEF075CE1FC0D4729 /* TimeFormattingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3F08ED112E19F5D9B94F59B /* TimeFormattingTests.swift */; };
+		4C2ADB85184B27FE53E86B09 /* WatchActivityPayloadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB14926C63B7F40A2F9DADB2 /* WatchActivityPayloadTests.swift */; };
+		42026CA01861965F120739F6 /* WatchComplicationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 414B18415D1935E9FC724EFC /* WatchComplicationTests.swift */; };
 		E7AB650D8FE0909DEB87E0D7 /* SensorChangeStorageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D495F120587195C70F50620 /* SensorChangeStorageTests.swift */; };
 		6E1678647AF2FBD3CC950458 /* SensorChangeStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AEA676085FA09B82E498158 /* SensorChangeStorage.swift */; };
 		BFD4904DB8DF18F017F666FB /* SensorChangeStored+helper.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB090433E1B2D9C5467E4B1D /* SensorChangeStored+helper.swift */; };
@@ -1626,6 +1646,26 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		81DC8A2D186FBC8D4F0A108B /* APNSJWTManagerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = APNSJWTManagerTests.swift; path = TrioTests/APNSJWTManagerTests.swift; sourceTree = SOURCE_ROOT; };
+		AFCAE7358955F770ACC17078 /* AppVersionCheckerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppVersionCheckerTests.swift; path = TrioTests/AppVersionCheckerTests.swift; sourceTree = SOURCE_ROOT; };
+		8634AF6202484AE2D95BEA97 /* BoostLieInStepFeedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BoostLieInStepFeedTests.swift; path = TrioTests/BoostLieInStepFeedTests.swift; sourceTree = SOURCE_ROOT; };
+		ED44BE85F46180773F16A9F3 /* BoostRecordLiveActivityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BoostRecordLiveActivityTests.swift; path = TrioTests/BoostRecordLiveActivityTests.swift; sourceTree = SOURCE_ROOT; };
+		16A62FA427B48AD8A11AA29A /* BoostRecordTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BoostRecordTests.swift; path = TrioTests/BoostRecordTests.swift; sourceTree = SOURCE_ROOT; };
+		834972F288FD5B7DFF1CCEF3 /* BoostSettingsMatrixTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BoostSettingsMatrixTests.swift; path = TrioTests/BoostSettingsMatrixTests.swift; sourceTree = SOURCE_ROOT; };
+		45547FD0BB765C75D654EA5E /* BoostStepBlendTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BoostStepBlendTests.swift; path = TrioTests/BoostStepBlendTests.swift; sourceTree = SOURCE_ROOT; };
+		88B583E277B7BC5D4F44246D /* BoostStepReadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BoostStepReadTests.swift; path = TrioTests/BoostStepReadTests.swift; sourceTree = SOURCE_ROOT; };
+		BB6130E364105590B7B18212 /* CriticalAlertAudioPlayerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CriticalAlertAudioPlayerTests.swift; path = TrioTests/CriticalAlertAudioPlayerTests.swift; sourceTree = SOURCE_ROOT; };
+		096919FF580E847CC40D5A7D /* GarminActivityStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = GarminActivityStoreTests.swift; path = TrioTests/GarminActivityStoreTests.swift; sourceTree = SOURCE_ROOT; };
+		50A737B6C2F5F17FDCA89CD4 /* IOBFormattingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IOBFormattingTests.swift; path = TrioTests/IOBFormattingTests.swift; sourceTree = SOURCE_ROOT; };
+		DDD7BD7EA24825F697EF3298 /* BoostPreMealTargetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BoostPreMealTargetTests.swift; path = TrioTests/OpenAPSSwiftTests/BoostPreMealTargetTests.swift; sourceTree = SOURCE_ROOT; };
+		525EACF65686757E9A56AC2C /* BoostV1DeterminationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BoostV1DeterminationTests.swift; path = TrioTests/OpenAPSSwiftTests/BoostV1DeterminationTests.swift; sourceTree = SOURCE_ROOT; };
+		80013E6FFD45BAFC585177E6 /* UntetheredNightscoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = UntetheredNightscoutTests.swift; path = TrioTests/OpenAPSSwiftTests/UntetheredNightscoutTests.swift; sourceTree = SOURCE_ROOT; };
+		431E0FEA6A65140865384728 /* PhonePedometerFeedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PhonePedometerFeedTests.swift; path = TrioTests/PhonePedometerFeedTests.swift; sourceTree = SOURCE_ROOT; };
+		1F889267D45FF4BBD94F2442 /* RemoteTreatmentGuardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RemoteTreatmentGuardTests.swift; path = TrioTests/RemoteTreatmentGuardTests.swift; sourceTree = SOURCE_ROOT; };
+		690BF31348472D7D79EF5B54 /* SecureMessengerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SecureMessengerTests.swift; path = TrioTests/SecureMessengerTests.swift; sourceTree = SOURCE_ROOT; };
+		E3F08ED112E19F5D9B94F59B /* TimeFormattingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TimeFormattingTests.swift; path = TrioTests/TimeFormattingTests.swift; sourceTree = SOURCE_ROOT; };
+		FB14926C63B7F40A2F9DADB2 /* WatchActivityPayloadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WatchActivityPayloadTests.swift; path = TrioTests/WatchActivityPayloadTests.swift; sourceTree = SOURCE_ROOT; };
+		414B18415D1935E9FC724EFC /* WatchComplicationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WatchComplicationTests.swift; path = TrioTests/WatchComplicationTests.swift; sourceTree = SOURCE_ROOT; };
 		5B483041582C127672C14965 /* WatchSensorDetailsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WatchSensorDetailsView.swift; path = "Trio Watch App Extension/Devices/WatchSensorDetailsView.swift"; sourceTree = SOURCE_ROOT; };
 		041E6BC39592BC67C17C5668 /* RetiredReaderCentral.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RetiredReaderCentral.swift; path = "Trio Watch App Extension/Devices/RetiredReaderCentral.swift"; sourceTree = SOURCE_ROOT; };
 		5947E3927E20761845D01EF4 /* WatchSensorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WatchSensorView.swift; path = "Trio Watch App Extension/Devices/WatchSensorView.swift"; sourceTree = SOURCE_ROOT; };
@@ -4276,6 +4316,26 @@
 		38FCF3EE25E9028E0078B0D1 /* TrioTests */ = {
 			isa = PBXGroup;
 			children = (
+				81DC8A2D186FBC8D4F0A108B /* APNSJWTManagerTests.swift */,
+				AFCAE7358955F770ACC17078 /* AppVersionCheckerTests.swift */,
+				8634AF6202484AE2D95BEA97 /* BoostLieInStepFeedTests.swift */,
+				ED44BE85F46180773F16A9F3 /* BoostRecordLiveActivityTests.swift */,
+				16A62FA427B48AD8A11AA29A /* BoostRecordTests.swift */,
+				834972F288FD5B7DFF1CCEF3 /* BoostSettingsMatrixTests.swift */,
+				45547FD0BB765C75D654EA5E /* BoostStepBlendTests.swift */,
+				88B583E277B7BC5D4F44246D /* BoostStepReadTests.swift */,
+				BB6130E364105590B7B18212 /* CriticalAlertAudioPlayerTests.swift */,
+				096919FF580E847CC40D5A7D /* GarminActivityStoreTests.swift */,
+				50A737B6C2F5F17FDCA89CD4 /* IOBFormattingTests.swift */,
+				DDD7BD7EA24825F697EF3298 /* BoostPreMealTargetTests.swift */,
+				525EACF65686757E9A56AC2C /* BoostV1DeterminationTests.swift */,
+				80013E6FFD45BAFC585177E6 /* UntetheredNightscoutTests.swift */,
+				431E0FEA6A65140865384728 /* PhonePedometerFeedTests.swift */,
+				1F889267D45FF4BBD94F2442 /* RemoteTreatmentGuardTests.swift */,
+				690BF31348472D7D79EF5B54 /* SecureMessengerTests.swift */,
+				E3F08ED112E19F5D9B94F59B /* TimeFormattingTests.swift */,
+				FB14926C63B7F40A2F9DADB2 /* WatchActivityPayloadTests.swift */,
+				414B18415D1935E9FC724EFC /* WatchComplicationTests.swift */,
 				2B0999D3BAD03E542FA10787 /* TherapyProfileTests */,
 				A1A0EDA730974FFF0028A032 /* GlucoseFormattingTests.swift */,
 				A1EF5D9A309CEF01007282CC /* DurationFormattingTests.swift */,
@@ -7638,6 +7698,26 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				EF3642375AFFC1F2C5028588 /* APNSJWTManagerTests.swift in Sources */,
+				24E314C077D7D5045FC5350A /* AppVersionCheckerTests.swift in Sources */,
+				4DA0B2DEF38F4A32377BCBE5 /* BoostLieInStepFeedTests.swift in Sources */,
+				D6E036962DDA774740CF1A8F /* BoostRecordLiveActivityTests.swift in Sources */,
+				AD9F5740F874EA369B8777D6 /* BoostRecordTests.swift in Sources */,
+				D760D1F064DADC7A22357C9F /* BoostSettingsMatrixTests.swift in Sources */,
+				0FD30740FD79E983ABF936E7 /* BoostStepBlendTests.swift in Sources */,
+				C6C48C60EAB75502B5C3A3F0 /* BoostStepReadTests.swift in Sources */,
+				75A6721A5B74291586448BF3 /* CriticalAlertAudioPlayerTests.swift in Sources */,
+				B96ADC026BA175C14DF687EF /* GarminActivityStoreTests.swift in Sources */,
+				5445FB7611487BC2871A2A3B /* IOBFormattingTests.swift in Sources */,
+				E01F0C11470D9531EE783373 /* BoostPreMealTargetTests.swift in Sources */,
+				AF12CF7A7BAFF64E2AF6C8D3 /* BoostV1DeterminationTests.swift in Sources */,
+				287A0DA6AE4BA7082907F946 /* UntetheredNightscoutTests.swift in Sources */,
+				CEDDBA77C6C337051EFA6ACE /* PhonePedometerFeedTests.swift in Sources */,
+				D8425E3A11A8FE8376A30735 /* RemoteTreatmentGuardTests.swift in Sources */,
+				941D46EF6DDE1E7D09F9379F /* SecureMessengerTests.swift in Sources */,
+				94475E7BEF075CE1FC0D4729 /* TimeFormattingTests.swift in Sources */,
+				4C2ADB85184B27FE53E86B09 /* WatchActivityPayloadTests.swift in Sources */,
+				42026CA01861965F120739F6 /* WatchComplicationTests.swift in Sources */,
 				C61BF93A63804BE071D04789 /* UntetheredTests.swift in Sources */,
 				DA499BC2C4A9E3A6041FCC6F /* ProfileRulesTests.swift in Sources */,
 				E5A56C7259B227DECD34B898 /* UntetheredProtocolTests.swift in Sources */,
