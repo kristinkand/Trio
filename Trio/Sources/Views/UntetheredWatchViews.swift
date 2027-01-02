@@ -23,6 +23,20 @@ extension UntetheredPhoneManager {
     /// The start is under way and the watch hasn't answered yet: the phone keeps the pump and doses meanwhile.
     var isReachingWatch: Bool { state.session.phase == .preparing }
 
+    /// The phone has let go of the pump and the watch hasn't said it took it. Shown as its own step: said as "watch
+    /// mode on", the second tester switched the iPhone off here (8 December), the watch never got the commit, and for
+    /// 27 minutes nothing dosed until the iPhone was back.
+    var isHandingOver: Bool { state.session.phase == .starting && !state.session.isCheckingForeignSession }
+
+    /// The takeover's progress, while the phone waits for the watch to take the pump.
+    func handoverProgressText(now: Date = Date()) -> String {
+        let left = state.session.leaseExpiresAt.map { max(0, Int($0.timeIntervalSince(now).rounded())) }
+            ?? Int(UntetheredSession.takeoverLease)
+        return String(
+            localized: "The iPhone has let go of the pump and waits for the watch to take it (up to \(left) s more). Keep the iPhone on and near the watch until this says Watch mode on Apple Watch. If the watch doesn't take it, the iPhone takes the pump back by itself."
+        )
+    }
+
     /// The start's progress, so nobody taps again while it still goes on (9 November: a link that came and went ended
     /// a start after 30 s, and it showed only as "Untethered on Apple Watch" for a moment).
     func startProgressText(now: Date = Date()) -> String {
@@ -95,6 +109,12 @@ struct UntetheredSettingsSection: View {
                     Text(manager.startProgressText(now: context.date))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                }
+            } else if manager.isHandingOver {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text(manager.handoverProgressText(now: context.date))
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
                 }
             }
 
@@ -187,6 +207,8 @@ struct UntetheredOverrideButton: View {
         .confirmationDialog("End watch mode?", isPresented: $confirmEnd, titleVisibility: .visible) {
             Button("End") { Task { await manager.end() } }
             Button("Take Back the Pump Now", role: .destructive) { confirmForce = true }
+        } message: {
+            Text(UntetheredEndChoice.explanation)
         }
         .untetheredForceDialog(isPresented: $confirmForce, manager: manager)
         // a refusal can come from the watch long after the tap
@@ -215,7 +237,7 @@ struct UntetheredBannerSlot<Content: View, Banner: View>: View {
     var body: some View {
         if manager.isWatchInCharge || manager.state.pumpReturnPending {
             // by the second while the start reaches the watch, so its progress counts up
-            TimelineView(.periodic(from: .now, by: manager.isReachingWatch ? 1 : 30)) { context in
+            TimelineView(.periodic(from: .now, by: manager.isReachingWatch || manager.isHandingOver ? 1 : 30)) { context in
             let silentMinutes = manager.watchSilentMinutes(now: context.date)
             banner(
                 manager.isBluetoothOff
@@ -223,12 +245,13 @@ struct UntetheredBannerSlot<Content: View, Banner: View>: View {
                     : manager.state.pumpReturnPending
                     ? manager.pumpReturnTitle
                     : manager.isReachingWatch ? String(localized: "Starting Watch Mode…")
+                    : manager.isHandingOver ? String(localized: "Handing the Pump to the Watch…")
                     : manager.isHandingBack ? String(localized: "Asking the watch for the pump…")
                     : manager.state.session.isCheckingForeignSession ? String(localized: "Safety Check with the Watch")
                     : silentMinutes.map { $0 >= Int(UntetheredPhoneManager.watchLinkDownAfter / 60) } == true
                     ? String(localized: "⚠️ Connection to the Watch Down")
                     : silentMinutes != nil ? String(localized: "⚠️ No Word From the Watch")
-                    : String(localized: "Watch mode on Apple Watch"),
+                    : manager.watchLoopText(now: context.date).title,
                 manager.isBluetoothOff
                     ? (manager.state.pumpReturnPending
                         ? String(localized: "The phone can't reach the pump and nothing doses. Turn Bluetooth on.")
@@ -238,6 +261,8 @@ struct UntetheredBannerSlot<Content: View, Banner: View>: View {
                     ?? String(localized: "Checking what the watch delivered before the phone doses again.")
                     : manager.isReachingWatch
                     ? manager.startProgressText(now: context.date)
+                    : manager.isHandingOver
+                    ? manager.handoverProgressText(now: context.date)
                     : manager.isHandingBack
                     ? manager.handingBackText
                     : manager.state.session.isCheckingForeignSession
@@ -252,7 +277,7 @@ struct UntetheredBannerSlot<Content: View, Banner: View>: View {
                                 localized: "Nothing from the watch for \($0) min, though both are near the sensor. Open Trio on the watch and check that it loops, or tap here to take the pump back."
                             )
                     }
-                    ?? String(localized: "The phone doesn't dose. Bolus and carbs are entered on the watch."),
+                    ?? manager.watchLoopText(now: context.date).subtitle,
                 manager.isWatchInCharge && !manager.isReachingWatch,
                 { showActions = manager.isWatchInCharge && !manager.isReachingWatch }
             )
@@ -260,6 +285,8 @@ struct UntetheredBannerSlot<Content: View, Banner: View>: View {
             .confirmationDialog("Watch Mode", isPresented: $showActions, titleVisibility: .visible) {
                 Button("End Watch Mode") { Task { await manager.end() } }
                 Button("Take Back the Pump Now", role: .destructive) { confirmForce = true }
+            } message: {
+                Text(UntetheredEndChoice.explanation)
             }
             .untetheredForceDialog(isPresented: $confirmForce, manager: manager)
         } else {
@@ -366,8 +393,15 @@ struct UntetheredTreatmentGate<Content: View>: View {
     @State private var confirmEnd = false
     @State private var confirmForce = false
 
+    /// With the watch looping, the treatments screen sends its bolus or meal to the watch (`sendFromPhone`): only
+    /// while the pump changes hands, or is coming back, does this screen stand in for it (1 December: it stood in
+    /// for the whole session, so no bolus could be sent).
+    private var sendsToWatch: Bool {
+        manager.state.session.phase == .active && !manager.state.pumpReturnPending
+    }
+
     var body: some View {
-        if manager.isWatchInCharge || manager.state.pumpReturnPending {
+        if (manager.isWatchInCharge || manager.state.pumpReturnPending) && !sendsToWatch {
             VStack(spacing: 24) {
                 Spacer()
                 Image(systemName: "applewatch.radiowaves.left.and.right")
@@ -422,8 +456,18 @@ struct UntetheredTreatmentGate<Content: View>: View {
                     }
                 } else if manager.isWatchShownInCharge {
                     VStack(spacing: 10) {
-                        gateButton("End Watch Mode", systemImage: "iphone", tint: .untethered) { confirmEnd = true }
-                        gateButton("Take Back the Pump Now", systemImage: "exclamationmark.triangle", tint: .red) {
+                        gateButton(
+                            "End Watch Mode",
+                            subtitle: UntetheredEndChoice.endSubtitle,
+                            systemImage: "iphone",
+                            tint: .untethered
+                        ) { confirmEnd = true }
+                        gateButton(
+                            "Take Back the Pump Now",
+                            subtitle: UntetheredEndChoice.takeBackSubtitle,
+                            systemImage: "exclamationmark.triangle",
+                            tint: .red
+                        ) {
                             confirmForce = true
                         }
                     }
@@ -452,6 +496,7 @@ struct UntetheredTreatmentGate<Content: View>: View {
 
     private func gateButton(
         _ title: LocalizedStringKey,
+        subtitle: String? = nil,
         systemImage: String,
         tint: Color,
         action: @escaping () -> Void
@@ -463,11 +508,18 @@ struct UntetheredTreatmentGate<Content: View>: View {
                     .foregroundStyle(tint)
                     .frame(width: 30, height: 30)
                     .background(Circle().fill(tint.opacity(0.18)))
-                Text(title).font(.subheadline).fontWeight(.semibold).foregroundStyle(.primary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline).fontWeight(.semibold).foregroundStyle(.primary)
+                    // c371: which of the two to pick (fourth tester, 22 December)
+                    if let subtitle {
+                        Text(subtitle).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                    }
+                }
                 Spacer(minLength: 8)
             }
             .padding(.horizontal, 16)
-            .frame(height: 56)
+            .padding(.vertical, 8)
+            .frame(minHeight: 56)
             .glassPanel(tint: tint)
             .contentShape(Rectangle())
         }
@@ -475,16 +527,14 @@ struct UntetheredTreatmentGate<Content: View>: View {
     }
 }
 
-/// The home screen's background while the watch has the pump: a wash of the untethered color over Trio's own.
-struct UntetheredHomeTint: View {
-    @ObservedObject var manager: UntetheredPhoneManager
-
-    var body: some View {
-        Color.untethered
-            .opacity(manager.tintsHomeScreen ? 0.16 : 0)
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
-            .animation(.easeInOut(duration: 0.4), value: manager.tintsHomeScreen)
+/// c371 (fourth tester, 22 December): "End Watch Mode" and "Take Back the Pump Now" read like the same choice; a line
+/// under each says which to pick.
+enum UntetheredEndChoice {
+    static let endSubtitle = String(localized: "Use when the watch is nearby: it hands the pump back with its records.")
+    static let takeBackSubtitle = String(localized: "Only if the watch isn't responding: the iPhone takes the pod itself.")
+    static var explanation: String {
+        String(localized: "End Watch Mode: use when the watch is nearby. It hands the pump back with its records.") + "\n\n"
+            + String(localized: "Take Back the Pump Now: only if the watch isn't responding. The iPhone takes the pod itself.")
     }
 }
 
@@ -530,8 +580,12 @@ struct UntetheredStartSheet: View {
                     }
                 } else if manager.isWatchInCharge {
                     Section {
+                        // only once the watch has taken it: before, the start is still under way (8 December)
                         Label(
-                            manager.isHandingBack ? "The watch is handing back…" : "The watch has the pump and loops on its own.",
+                            manager.isHandingBack ? "The watch is handing back…"
+                                : manager.isReachingWatch ? "Reaching the watch…"
+                                : manager.isHandingOver ? "Handing the pump to the watch…"
+                                : "The watch has the pump and loops on its own.",
                             systemImage: "applewatch"
                         )
                     }
@@ -629,6 +683,64 @@ struct UntetheredStartSheet: View {
                 Text(title).font(.subheadline).bold()
                 Text(LocalizedStringKey(detail)).font(.footnote).foregroundStyle(.secondary)
             }
+        }
+    }
+}
+
+/// c333: the pod's own settings (deactivating it, a pod change) need the pod on the iPhone. While the watch has it, the
+/// iPhone's pod manager refuses every command: a deactivation fails with "pod not connected", and the Discard Pod the
+/// Omnipod screens then offer would forget a pod the watch still doses. The third tester changed a pod that way in
+/// December, after many tries and a manual hand-back. The pump comes back first; the pod's settings open as soon as
+/// the iPhone has it.
+struct UntetheredPumpSettingsGate<Content: View>: View {
+    @ObservedObject var manager: UntetheredPhoneManager
+    @ViewBuilder var content: () -> Content
+    @State private var confirmTakeBack = false
+
+    private var watchHasPump: Bool { manager.isWatchInCharge || manager.state.pumpReturnPending }
+
+    var body: some View {
+        if watchHasPump {
+            NavigationStack {
+                List {
+                    Section {
+                        Text("The Watch Has the Pump").font(.headline)
+                        Text(
+                            "Deactivating the pod, a pod change and the pod's settings work on the iPhone only once it has the pump. Take it back here; the pod's settings open as soon as the iPhone has it."
+                        )
+                        .font(.subheadline)
+                    }
+                    Section {
+                        if manager.isBusy {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text("Taking the pump back…").foregroundStyle(.secondary)
+                            }
+                        }
+                        Button("Take Back the Pump") { confirmTakeBack = true }
+                            .disabled(manager.isBusy)
+                    } footer: {
+                        Text(
+                            "The iPhone reaches for the pod first and takes the pump without waiting for the watch, so there is no in-between: either the iPhone has the pump, or nothing changes and the watch keeps running. The watch's records follow when it is next in reach."
+                        )
+                    }
+                    if let error = manager.state.lastError {
+                        Section { Text(error).font(.footnote).foregroundStyle(.red) }
+                    }
+                }
+                .navigationTitle("Insulin Pump")
+                .navigationBarTitleDisplayMode(.inline)
+            }
+            .onAppear {
+                debug(.watch, "Untethered: the pod's settings opened while the watch has the pump: taking it back first")
+            }
+            .confirmationDialog("Take back the pump?", isPresented: $confirmTakeBack, titleVisibility: .visible) {
+                Button("Take Back") { Task { await manager.forceTakeBack() } }
+            } message: {
+                Text("Watch mode ends and the iPhone has the pump again, so the pod can be deactivated or changed here.")
+            }
+        } else {
+            content()
         }
     }
 }

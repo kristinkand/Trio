@@ -1,5 +1,6 @@
 import Combine
 import ConnectIQ
+import G7SensorKit
 import LoopKit
 import SwiftUI
 
@@ -19,13 +20,16 @@ extension WatchConfig {
         @Published var watchGlanceEnabled = true
         @Published var untetheredModeWatch = true
         @Published var nightscoutUploadWatch = false
-        @Published var untetheredTintHomeWatch = true
         @Published var watchUsageMode: WatchUsageMode = .companion
         @Published var useCriticalAlertsWatch = false
+        @Published var watchBatteryToNightscout = false
         /// The CGM can pass its configuration to the watch, which then reads it itself.
         @Published var cgmSharesWithWatch = false
         @Published var cgmName = ""
         @Published var watchReadsSensor = false
+        /// The watch reads a directly paired G7 itself (on this branch without a Read on Apple Watch toggle).
+        @Published var watchReadsG7Directly = false
+        @Published var uploadWatchReadingsToNightscout = false
         @Published var complicationCornerValue: WatchComplicationValue = WatchComplicationDefaults.cornerValue
         @Published var complicationSecondaryValue: WatchComplicationValue = WatchComplicationDefaults.secondaryValue
         @Published var complicationStaleMinutes: Int = WatchComplicationDefaults.staleMinutes
@@ -54,9 +58,12 @@ extension WatchConfig {
             subscribeSetting(\.watchGlanceEnabled, on: $watchGlanceEnabled) { watchGlanceEnabled = $0 }
             subscribeSetting(\.untetheredModeWatch, on: $untetheredModeWatch) { untetheredModeWatch = $0 }
             subscribeSetting(\.nightscoutUploadWatch, on: $nightscoutUploadWatch) { nightscoutUploadWatch = $0 }
-            subscribeSetting(\.untetheredTintHomeWatch, on: $untetheredTintHomeWatch) { untetheredTintHomeWatch = $0 }
             subscribeSetting(\.watchUsageMode, on: $watchUsageMode) { watchUsageMode = $0 }
             subscribeSetting(\.useCriticalAlertsWatch, on: $useCriticalAlertsWatch) { useCriticalAlertsWatch = $0 }
+            subscribeSetting(\.uploadWatchReadingsToNightscout, on: $uploadWatchReadingsToNightscout) {
+                uploadWatchReadingsToNightscout = $0
+            }
+            subscribeSetting(\.watchBatteryToNightscout, on: $watchBatteryToNightscout) { watchBatteryToNightscout = $0 }
             subscribeSetting(\.watchComplicationCornerValue, on: $complicationCornerValue) { complicationCornerValue = $0 }
             subscribeSetting(\.watchComplicationSecondaryValue, on: $complicationSecondaryValue) {
                 complicationSecondaryValue = $0
@@ -75,7 +82,9 @@ extension WatchConfig {
             // off while the watch reads with its own reader (G7Direct): see PluginSource.supportsWatchDirectRead
             cgmSharesWithWatch = false
             cgmName = cgm?.localizedTitle ?? ""
-            watchReadsSensor = (cgm as? DeviceConfigurationSharing)?.isConfigurationSharingEnabled ?? false
+            watchReadsSensor = (cgm as? PluginConfigurationSharing)?.isConfigurationSharingEnabled ?? false
+            watchReadsG7Directly = (cgm as? G7CGMManager)
+                .map { $0.state.sessionMode == .direct && $0.state.sensorID != nil } ?? false
         }
 
         static func previewRingStops(for settings: TrioSettings) -> [ComplicationRingStop] {

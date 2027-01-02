@@ -10,10 +10,12 @@ extension Treatments {
             case carbs
             case fat
             case protein
+            case note
             case bolus
         }
 
         @FocusState private var focusedField: FocusedField?
+        @ScaledMetric(relativeTo: .body) private var nutrientInputSize: CGFloat = 19
 
         let resolver: Resolver
 
@@ -90,7 +92,7 @@ extension Treatments {
         @ViewBuilder private func proteinAndFat() -> some View {
             HStack {
                 HStack {
-                    Text("Fat")
+                    Text("Fat").font(.body).accessibilityHidden(true)
                     TextFieldWithToolBar(
                         text: $state.fat,
                         placeholder: "0",
@@ -99,15 +101,26 @@ extension Treatments {
                         showArrows: true,
                         previousTextField: { focusedField = previousField(from: .fat) },
                         nextTextField: { focusedField = nextField(from: .fat) },
-                        unitsText: String(localized: "g", comment: "Units for carbs")
+                        unitsText: String(localized: "g", comment: "Units for carbs"),
+                        spokenLabel: String(localized: "Fat"),
+                        cursorStartsAtEnd: true
                     )
                     .focused($focusedField, equals: .fat)
                 }
+                .modifier(EntryFieldAccessibility(
+                    name: String(localized: "Fat"),
+                    amount: state.fat,
+                    isEditing: focusedField == .fat,
+                    leading: 20,
+                    trailing: 13,
+                    edit: { focusedField = .fat }
+                ))
+                .onTapGesture { focusedField = .fat }
 
                 Divider().foregroundStyle(.primary).fontWeight(.bold).frame(width: 10)
 
                 HStack {
-                    Text("Protein")
+                    Text("Protein").font(.body).accessibilityHidden(true)
                     TextFieldWithToolBar(
                         text: $state.protein,
                         placeholder: "0",
@@ -116,11 +129,23 @@ extension Treatments {
                         showArrows: true,
                         previousTextField: { focusedField = previousField(from: .protein) },
                         nextTextField: { focusedField = nextField(from: .protein) },
-                        unitsText: String(localized: "g", comment: "Units for carbs")
+                        unitsText: String(localized: "g", comment: "Units for carbs"),
+                        spokenLabel: String(localized: "Protein"),
+                        cursorStartsAtEnd: true
                     )
                     .focused($focusedField, equals: .protein)
                 }
+                .modifier(EntryFieldAccessibility(
+                    name: String(localized: "Protein"),
+                    amount: state.protein,
+                    isEditing: focusedField == .protein,
+                    leading: 13,
+                    trailing: 20,
+                    edit: { focusedField = .protein }
+                ))
+                .onTapGesture { focusedField = .protein }
             }
+            .font(.system(size: nutrientInputSize))
         }
 
         private var reminderMinutesBinding: Binding<Int> {
@@ -226,7 +251,7 @@ extension Treatments {
 
         @ViewBuilder private func carbsTextField() -> some View {
             HStack {
-                Text("Carbs")
+                Text("Carbs").font(.body).accessibilityHidden(true)
                 Spacer()
                 TextFieldWithToolBar(
                     text: $state.carbs,
@@ -236,13 +261,66 @@ extension Treatments {
                     showArrows: true,
                     previousTextField: { focusedField = previousField(from: .carbs) },
                     nextTextField: { focusedField = nextField(from: .carbs) },
-                    unitsText: String(localized: "g", comment: "Units for carbs")
+                    unitsText: String(localized: "g", comment: "Units for carbs"),
+                    spokenLabel: String(localized: "Carbs"),
+                    cursorStartsAtEnd: true
                 )
                 .focused($focusedField, equals: .carbs)
                 .onChange(of: state.carbs) {
                     handleDebouncedInput()
                 }
             }
+            .font(.system(size: nutrientInputSize))
+            .modifier(EntryFieldAccessibility(
+                name: String(localized: "Carbs"),
+                amount: state.carbs,
+                isEditing: focusedField == .carbs,
+                leading: 20,
+                trailing: 20,
+                edit: { focusedField = .carbs }
+            ))
+            .onTapGesture { focusedField = .carbs }
+        }
+
+        private static let noteMaxLength = 25
+
+        @ViewBuilder private func noteTextField() -> some View {
+            HStack {
+                Image(systemName: "square.and.pencil")
+                    .accessibilityHidden(true)
+                // a SwiftUI field, not TextFieldWithToolBarString, so the note joins the focus navigation
+                TextField(String(localized: "Note..."), text: $state.note)
+                    .focused($focusedField, equals: .note)
+                    .multilineTextAlignment(.trailing)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .onChange(of: state.note) { _, note in
+                        if note.count > Self.noteMaxLength { state.note = String(note.prefix(Self.noteMaxLength)) }
+                    }
+                    .toolbar {
+                        if focusedField == .note {
+                            ToolbarItemGroup(placement: .keyboard) {
+                                Button { state.note = "" } label: { Image(systemName: "trash") }
+                                    .accessibilityLabel(Text("Clear"))
+                                Button { focusedField = previousField(from: .note) } label: {
+                                    Image(systemName: "chevron.up")
+                                }
+                                .accessibilityLabel(Text("Previous field"))
+                                Button { focusedField = nextField(from: .note) } label: {
+                                    Image(systemName: "chevron.down")
+                                }
+                                .accessibilityLabel(Text("Next field"))
+                                Spacer()
+                                Button { focusedField = nil } label: {
+                                    Image(systemName: "keyboard.chevron.compact.down")
+                                }
+                                .accessibilityLabel(Text("Dismiss keyboard"))
+                            }
+                        }
+                    }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { focusedField = .note }
         }
 
         /// Determines the next field to focus on based on the current focused field.
@@ -254,9 +332,11 @@ extension Treatments {
             case .fat:
                 return .protein
             case .protein:
-                return .bolus
+                return .note
             case .carbs:
-                return showFPU ? .fat : .bolus
+                return showFPU ? .fat : .note
+            case .note:
+                return .bolus
             case .bolus:
                 return .carbs
             }
@@ -273,8 +353,10 @@ extension Treatments {
                 return .fat
             case .carbs:
                 return .bolus
-            case .bolus:
+            case .note:
                 return showFPU ? .protein : .carbs
+            case .bolus:
+                return .note
             }
         }
 
@@ -433,7 +515,8 @@ extension Treatments {
                         List {
                             Section {
                                 ForecastChart(state: state)
-                                    .padding(.vertical)
+                                    // fixed insets: iOS 26 grew the default row insets, which doubled the space around the chart
+                                    .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
                             }.listRowBackground(Color.chart)
 
                             Section {
@@ -505,14 +588,8 @@ extension Treatments {
                                 }
 
                                 // Notes
-                                HStack {
-                                    Image(systemName: "square.and.pencil")
-                                    TextFieldWithToolBarString(
-                                        text: $state.note,
-                                        placeholder: String(localized: "Note..."),
-                                        maxLength: 25
-                                    )
-                                }
+                                noteTextField()
+                                    .id(FocusedField.note)
                             }.listRowBackground(Color.chart)
 
                             Section {
@@ -522,8 +599,7 @@ extension Treatments {
                             treatmentButton
                         }
                         .listSectionSpacing(sectionSpacing)
-                        // iOS's default on iPhone; iPhone Duo defaults to 0, which put the first row under the sheet's bar
-                        .contentMargins(.top, 35, for: .scrollContent)
+                        .contentMargins(.top, 8, for: .scrollContent)
                         .onChange(of: focusedField) { _, newValue in
                             scrollFocusedFieldIntoView(newValue, proxy: proxy)
                         }
@@ -550,9 +626,8 @@ extension Treatments {
                     CustomProgressView(text: progressText.displayName)
                 }
             }
-            .padding(.top)
-            .ignoresSafeArea(edges: .top)
-            .scrollContentBackground(.hidden).background(appState.trioBackgroundColor(for: colorScheme))
+            // The list keeps its safe area: ignoring it put the first row under the navigation bar.
+            .scrollContentBackground(.hidden).background(appState.trioBackgroundColor(for: colorScheme).ignoresSafeArea())
             .blur(radius: state.showInfo ? 3 : 0)
             .navigationTitle("Treatments")
             .navigationBarTitleDisplayMode(.inline)
@@ -611,6 +686,23 @@ extension Treatments {
             } message: {
                 Text("\(state.determinationFailureMessage)")
             }
+            .alert(state.watchAnswerTitle, isPresented: $state.showWatchAnswerAlert) {
+                Button("OK", role: .cancel) {
+                    state.hideModal()
+                }
+            } message: {
+                Text(state.watchAnswerMessage)
+            }
+            .alert("Apple Watch Out of Touch", isPresented: $state.showWatchContactWarning) {
+                Button("Send Anyway") {
+                    state.answerWatchContactWarning(send: true)
+                }
+                Button("Cancel", role: .cancel) {
+                    state.answerWatchContactWarning(send: false)
+                }
+            } message: {
+                Text(state.watchContactWarningMessage)
+            }
         }
 
         var progressText: ProgressText {
@@ -629,7 +721,7 @@ extension Treatments {
         @State private var showConfirmDialogForBolusing = false
 
         private var bolusWarning: (shouldConfirm: Bool, warningMessage: String, color: Color) {
-            let isGlucoseVeryLow = state.currentBG < 54
+            let isGlucoseVeryLow = state.isGlucoseVeryLow
             let isForecastVeryLow = state.minPredBG < 54
 
             // Only warn when enacting a bolus via pump
@@ -643,6 +735,8 @@ extension Treatments {
                 isForecastVeryLow ? String(localized: "Glucose forecast is very low.") :
                 UntetheredGate.watchRecordsMissing ?
                 String(localized: "The watch's last records aren't in yet: insulin on board may be too low.") :
+                state.watchWithPump != nil ?
+                String(localized: "Watch mode: this bolus goes to the Apple Watch, which checks it with its own insulin on board. The recommendation here may lag the watch's.") :
                 ""
 
             let warningColor: Color = isGlucoseVeryLow ? .red : colorScheme == .dark ? .orange : .accentColor
@@ -804,7 +898,8 @@ extension Treatments {
             let hasInsulin = state.amount > 0
             let hasCarbs = state.carbs > 0
             let hasFatOrProtein = state.fat > 0 || state.protein > 0
-            let bolusString = state.externalInsulin ? String(localized: "External Insulin") : String(localized: "Enact Bolus")
+            let bolusString = state.externalInsulin ? String(localized: "External Insulin") :
+                state.watchWithPump != nil ? String(localized: "Send Bolus to Watch") : String(localized: "Enact Bolus")
 
             // Note: when a pump bolus is in progress, the row is rendered by `bolusInProgressView`
             // (Home-style card), so this label's in-progress branch is intentionally absent.
@@ -890,5 +985,33 @@ extension Treatments {
                 .foregroundColor(.gray.opacity(0.65))
                 .padding(.vertical)
         }
+    }
+}
+
+/// The whole row is one VoiceOver element; while editing, the text field itself is.
+private struct EntryFieldAccessibility: ViewModifier {
+    var name: String
+    var amount: Decimal
+    var isEditing: Bool
+    /// How far the row's card or the divider is from the content, so the element fills its part of the row.
+    var leading: CGFloat
+    var trailing: CGFloat
+    var edit: () -> Void
+
+    private var value: String {
+        let textField = String(localized: "text field", comment: "Accessibility: spoken after the amount")
+        return "\(amount.formatted()) \(UnitSpelling.spoken("g")), \(textField)"
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .padding(EdgeInsets(top: 14, leading: leading, bottom: 14, trailing: trailing))
+            .contentShape(Rectangle())
+            .accessibilityElement(children: isEditing ? .contain : .ignore)
+            .accessibilityLabel(Text(verbatim: isEditing ? "" : name))
+            .accessibilityValue(Text(verbatim: isEditing ? "" : value))
+            .accessibilityHint(Text(verbatim: isEditing ? "" : String(localized: "Double-tap to edit.")))
+            .accessibilityAction { edit() }
+            .padding(EdgeInsets(top: -14, leading: -leading, bottom: -14, trailing: -trailing))
     }
 }

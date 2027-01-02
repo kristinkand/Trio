@@ -20,7 +20,6 @@ protocol GlucoseStorage {
     func isGlucoseFresh() -> Bool
     func getGlucoseForAlgorithm(shouldSmoothGlucose: Bool, fetchHours: Decimal) async throws -> [BloodGlucose]
     func getGlucoseNotYetUploadedToNightscout() async throws -> [BloodGlucose]
-    func getCGMStateNotYetUploadedToNightscout() async throws -> [NightscoutTreatment]
     func getGlucoseNotYetUploadedToHealth() async throws -> [BloodGlucose]
     func getManualGlucoseNotYetUploadedToHealth() async throws -> [BloodGlucose]
     func getGlucoseNotYetUploadedToTidepool() async throws -> [StoredGlucoseSample]
@@ -32,7 +31,7 @@ protocol GlucoseStorage {
 
 final class BaseGlucoseStorage: GlucoseStorage, Injectable {
     private let processQueue = DispatchQueue(label: "BaseGlucoseStorage.processQueue")
-    @Injected() private var storage: FileStorage!
+    @Injected() private var sensorChangeStorage: SensorChangeStorage!
     @Injected() private var broadcaster: Broadcaster!
     @Injected() private var settingsManager: SettingsManager!
 
@@ -83,7 +82,7 @@ final class BaseGlucoseStorage: GlucoseStorage, Injectable {
     private func backfill(_ glucose: [BloodGlucose], name: String, storeState: Bool) async throws {
         let context = makeContext()
         context.name = name
-        let clamped = clampToMinimum(glucose)
+        let clamped = clampToMinimum(dropFutureGlucose(glucose))
 
         try await context.perform {
             // remove already deleted glucose values
@@ -110,6 +109,7 @@ final class BaseGlucoseStorage: GlucoseStorage, Injectable {
                     "\(name): \(clamped.count - filteredGlucose.count) of \(clamped.count) readings left out (deleted, or within 3.5 min of a stored reading)"
                 )
             }
+            if storeState { self.sensorChangeStorage.storeSensorChanges(from: clamped) }
             guard !filteredGlucose.isEmpty else { return }
 
             do {
@@ -122,14 +122,13 @@ final class BaseGlucoseStorage: GlucoseStorage, Injectable {
                 )
             }
 
-            if storeState { self.storeCGMState(filteredGlucose) }
         }
     }
 
     func storeGlucose(_ glucose: [BloodGlucose]) async throws {
         let context = makeContext()
         context.name = "storeGlucose"
-        let clamped = clampToMinimum(glucose)
+        let clamped = clampToMinimum(dropFutureGlucose(glucose))
 
         try await context.perform {
             // Get new glucose values that don't exist yet
@@ -151,9 +150,18 @@ final class BaseGlucoseStorage: GlucoseStorage, Injectable {
                 )
             }
 
-            // Store CGM state if needed
-            self.storeCGMState(clamped)
+            self.sensorChangeStorage.storeSensorChanges(from: clamped)
         }
+    }
+
+    /// Drops readings dated in the future, e.g. from a misparsed CGM backfill.
+    /// A stored future reading would become the sync date and block all new CGM data.
+    private func dropFutureGlucose(_ glucose: [BloodGlucose]) -> [BloodGlucose] {
+        let limit = Date.glucoseFutureLimit
+        let dropped = glucose.filter { $0.dateString > limit }
+        guard dropped.isNotEmpty else { return glucose }
+        warning(.cgm, "Dropped \(dropped.count) future-dated glucose readings: \(dropped.map(\.dateString))")
+        return glucose.filter { $0.dateString <= limit }
     }
 
     /// Clamps CGM-sourced glucose readings to a minimum of `Config.minimumGlucose`
@@ -273,72 +281,6 @@ final class BaseGlucoseStorage: GlucoseStorage, Injectable {
         entry.isUploadedToTidepool = false
     }
 
-    private func storeCGMState(_ glucose: [BloodGlucose]) {
-        storage.transaction { storage in
-            let file = OpenAPS.Monitor.cgmState
-            var treatments = storage.retrieve(file, as: [NightscoutTreatment].self) ?? []
-            var updated = false
-
-            for x in glucose {
-                guard let sessionStartDate = x.sessionStartDate else { continue }
-
-                // Skip if we already have a recent treatment
-                if let lastTreatment = treatments.last,
-                   let createdAt = lastTreatment.createdAt,
-                   abs(createdAt.timeIntervalSince(sessionStartDate)) < TimeInterval(60)
-                {
-                    continue
-                }
-
-                let notes = createCGMStateNotes(transmitterID: x.transmitterID, activationDate: x.activationDate)
-                let treatment = createCGMStateTreatment(sessionStartDate: sessionStartDate, notes: notes)
-
-                info(.cgm, "Recorded CGM sensor change at \(sessionStartDate)")
-                treatments.append(treatment)
-                updated = true
-            }
-
-            if updated {
-                storage.save(
-                    treatments.filter { $0.createdAt?.addingTimeInterval(30.days.timeInterval) ?? .distantPast > Date() },
-                    as: file
-                )
-            }
-        }
-    }
-
-    private func createCGMStateNotes(transmitterID: String?, activationDate: Date?) -> String {
-        var notes = ""
-        if let t = transmitterID {
-            notes = t
-        }
-        if let a = activationDate {
-            notes = "\(notes) activated on \(a)"
-        }
-        return notes
-    }
-
-    private func createCGMStateTreatment(sessionStartDate: Date, notes: String) -> NightscoutTreatment {
-        NightscoutTreatment(
-            duration: nil,
-            rawDuration: nil,
-            rawRate: nil,
-            absolute: nil,
-            rate: nil,
-            eventType: .nsSensorChange,
-            createdAt: sessionStartDate,
-            enteredBy: NightscoutTreatment.local,
-            bolus: nil,
-            insulin: nil,
-            notes: notes,
-            carbs: nil,
-            fat: nil,
-            protein: nil,
-            targetTop: nil,
-            targetBottom: nil
-        )
-    }
-
     func addManualGlucose(glucose: Int) {
         let context = makeContext()
         context.name = "addManualGlucose"
@@ -379,7 +321,8 @@ final class BaseGlucoseStorage: GlucoseStorage, Injectable {
         // Only CGM readings; a manual entry would filter out the next CGM reading
         fr.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
             NSPredicate.predicateForOneDayAgo,
-            NSPredicate.cgmGlucose
+            NSPredicate.cgmGlucose,
+            NSPredicate.glucoseNotInFuture
         ])
         fr.propertiesToFetch = ["date"]
         fr.fetchLimit = 1
@@ -411,7 +354,8 @@ final class BaseGlucoseStorage: GlucoseStorage, Injectable {
         // CGM plugins drop readings older than this, so manual entries must not count
         fetchRequest.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
             NSPredicate.predicateForOneDayAgo,
-            NSPredicate.cgmGlucose
+            NSPredicate.cgmGlucose,
+            NSPredicate.glucoseNotInFuture
         ])
         fetchRequest.sortDescriptors = [NSSortDescriptor(keyPath: \GlucoseStored.date, ascending: false)]
         fetchRequest.fetchLimit = 1
@@ -450,7 +394,10 @@ final class BaseGlucoseStorage: GlucoseStorage, Injectable {
     }
 
     func fetchLatestGlucose(context: NSManagedObjectContext) throws -> GlucoseStored? {
-        let predicate = NSPredicate.predicateFor20MinAgo
+        let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+            NSPredicate.predicateFor20MinAgo,
+            NSPredicate.glucoseNotInFuture
+        ])
         return (try CoreDataStack.shared.fetchEntities(
             ofType: GlucoseStored.self,
             onContext: context,
@@ -473,7 +420,10 @@ final class BaseGlucoseStorage: GlucoseStorage, Injectable {
         let results = try await CoreDataStack.shared.fetchEntitiesAsync(
             ofType: GlucoseStored.self,
             onContext: context,
-            predicate: NSPredicate(format: "date >= %@", cutoff as NSDate),
+            predicate: NSCompoundPredicate(andPredicateWithSubpredicates: [
+                NSPredicate(format: "date >= %@", cutoff as NSDate),
+                NSPredicate.glucoseNotInFuture
+            ]),
             key: "date",
             ascending: false,
             batchSize: 48
@@ -507,7 +457,14 @@ final class BaseGlucoseStorage: GlucoseStorage, Injectable {
     static func algorithmGlucoseValue(
         for glucose: GlucoseStored,
         shouldSmoothGlucose: Bool,
-        roundingBehavior: NSDecimalNumberHandler
+        roundingBehavior: NSDecimalNumberHandler = NSDecimalNumberHandler(
+            roundingMode: .plain,
+            scale: 0,
+            raiseOnExactness: false,
+            raiseOnOverflow: false,
+            raiseOnUnderflow: false,
+            raiseOnDivideByZero: false
+        )
     ) -> Int16 {
         if shouldSmoothGlucose {
             if !glucose.isManual, let smoothedGlucose = glucose.smoothedGlucose, smoothedGlucose != 0 {
@@ -602,16 +559,6 @@ final class BaseGlucoseStorage: GlucoseStorage, Injectable {
                 }
             }
         }
-    }
-
-    func getCGMStateNotYetUploadedToNightscout() async -> [NightscoutTreatment] {
-        async let alreadyUploaded: [NightscoutTreatment] = storage
-            .retrieveAsync(OpenAPS.Nightscout.uploadedCGMState, as: [NightscoutTreatment].self) ?? []
-        async let allValues: [NightscoutTreatment] = storage
-            .retrieveAsync(OpenAPS.Monitor.cgmState, as: [NightscoutTreatment].self) ?? []
-
-        let (alreadyUploadedValues, allValuesSet) = await (alreadyUploaded, allValues)
-        return Array(Set(allValuesSet).subtracting(Set(alreadyUploadedValues)))
     }
 
     // Fetch glucose that is not uploaded to Nightscout yet

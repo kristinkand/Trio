@@ -13,6 +13,16 @@ extension PumpEventStored {
         return request
     }
 
+    /// The determination whose temp basal or SMB this event reports. Nil for doses Trio's algorithm did not drive.
+    /// Call on the event's own context.
+    func drivingDetermination() throws -> OrefDetermination? {
+        guard let doseId, let context = managedObjectContext else { return nil }
+        let request = OrefDetermination.fetchRequest() as NSFetchRequest<OrefDetermination>
+        request.predicate = NSPredicate(format: "tempBasalDoseId == %@ OR smbDoseId == %@", doseId as NSUUID, doseId as NSUUID)
+        request.fetchLimit = 1
+        return try context.fetch(request).first
+    }
+
     // Preview
     @discardableResult static func makePreviewEvents(count: Int, provider: CoreDataStack) -> [PumpEventStored] {
         let context = provider.persistentContainer.viewContext
@@ -72,6 +82,9 @@ public extension PumpEventStored {
         case nsExercise = "Exercise"
         /// A time the Apple Watch had the pump (untethered), for followers to show like an override.
         case nsUntethered = "Untethered Watch"
+        /// A reading the sensor marks unreliable, for followers (LoopFollow) to show greyed; its own type, so
+        /// nothing reads it as a BG check.
+        case nsUnreliableGlucose = "Unreliable Glucose"
         case nsProfileSwitch = "Profile Switch"
         case capillaryGlucose = "BG Check"
     }

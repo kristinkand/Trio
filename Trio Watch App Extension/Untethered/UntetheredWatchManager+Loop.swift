@@ -51,6 +51,7 @@ extension UntetheredWatchManager {
         // A Bluetooth wake often comes with almost no time from watchOS; without time of its own the app can be
         // suspended in the middle of reaching the pod, and the loop stalls until the app is opened.
         loopHoldExpired = false
+        smbHeldForUncertainDelivery = false
         let releaseHold = Self.holdProcess(
             reason: "Untethered loop",
             upTo: Self.loopHoldLimit + (trigger == .newGlucose ? Self.sensorQuietLimit + Self.sensorQuietMargin : 0)
@@ -72,20 +73,20 @@ extension UntetheredWatchManager {
                 if self.podFrontTry == .pending { self.retryPodInFront() }
                 self.endLoopHold(releaseHold)
             }
-            // Test (19 November): the pod at once after the reading, while the sensor's link and its wake are still
-            // up, as Jeremy Barnum's Sport Mode does; he never saw the background cuts in his logs. Waiting for the
-            // sensor's link to close (`waitForSensorQuiet`, from 22 October) made every background pod connection a
-            // new one with no Bluetooth link open, which is where the cuts came (18 and 19 November).
-            // After a gap in the watch's loops (one missed reading or more) it waits for the sensor's link to close, which
-            // gives a take-back the phone sent meanwhile time to arrive first (second tester, 21 November: back from 18 min
-            // out of reach, the watch reached the pod seconds before the phone's take-back reached it).
+            // The pod at once after the reading, while the sensor's link and its wake are still up, as Jeremy Barnum's
+            // Sport Mode does (first tester's branch since 19 November): waiting for the sensor's link to close made every
+            // background pod connection a new one, late in the wake. After a gap in the watch's loops (one missed reading
+            // or more) it still waits, which gives a take-back the phone sent meanwhile time to arrive first (second
+            // tester, 21 November: back from 18 min out of reach, the watch reached the pod seconds before it).
             if trigger == .newGlucose {
-                if Date().timeIntervalSince(self.data.lastLoopDate ?? .distantPast) < 11 * 60 {
+                let lastLoop = data.lastLoopDate ?? .distantPast
+                if Date().timeIntervalSince(lastLoop) < 11 * 60 {
                     let sensorLink = watchCGMIsConnected(self.cgmManager) ? "still open" : "closed"
                     Task { await WatchLogger.shared.log("⌚️ Untethered: pod at once after the reading (sensor link \(sensorLink))") }
                 } else {
                     await self.waitForSensorQuiet()
                     Self.trace("sensor link quiet, to the pod")
+                    // the session may have ended meanwhile (2026-10-23 08:25:46: a loop ran on after the hand-back)
                     guard self.isActive else { return }
                 }
             }
@@ -104,6 +105,23 @@ extension UntetheredWatchManager {
                 self.podPrefetch = nil
                 // pod data older than the kit's own 6 minutes: the pod didn't answer this loop
                 podReached = synced.map { Date().timeIntervalSince($0) <= 6 * 60 } ?? false
+                // c366 (Dan's review, 22 December, finding 1): a pod command whose answer was lost, such as an SMB that
+                // may have reached the pod, isn't in the records yet. The kit's freshness shortcut above doesn't read
+                // the pod for it, so it is read now, which settles the command. Either way no SMB goes out this loop:
+                // its IOB was worked out before the settled dose reached the records. The next loop counts it.
+                if pump.status.deliveryIsUncertain {
+                    self.smbHeldForUncertainDelivery = true
+                    // a pod command too: only with background time left and the pod still the watch's
+                    var settled = false
+                    if !self.loopHoldExpired, self.mayDose, let odometer = pump as? PumpDeliveryOdometer {
+                        settled = await odometer.refreshDeliveredUnits()
+                    }
+                    let still = pump.status.deliveryIsUncertain
+                    await WatchLogger.shared.log(
+                        "⌚️ Untethered: a pod command was unconfirmed at the loop's start; pod read \(settled ? "OK" : "failed"), \(still ? "still unconfirmed" : "settled"); no SMB this loop",
+                        force: true
+                    )
+                }
                 // before the determination, so its IOB counts what the records miss
                 explained = self.podTotalExplained(pump, grant: grant)
             }
@@ -112,7 +130,7 @@ extension UntetheredWatchManager {
             let now = Date()
             self.store.trim(now: now)
             // the loop as the phone gets it, for the watch's own Nightscout upload
-            var forNightscout: (determination: Determination, enactedAt: Date?)?
+            var forNightscout: (determination: Determination, enactedAt: Date?, iob: IOBEntry?)?
             var loopFailure: String?
             do {
                 // as `APSManager.determineBasal`: three readings in the last hour, the newest at most 12 minutes old
@@ -125,9 +143,9 @@ extension UntetheredWatchManager {
                 if enacts { self.calculateTDD(pump: pump, grant: grant, now: now) }
                 let previousAutosens = self.store.data.autosens?.timestamp
                 let inputs = self.loopInputs(pump: pump, grant: grant, now: now)
-                guard let result = try await Task.detached(operation: { try UntetheredAlgorithm.determine(inputs) }).value
+                guard let result = try await Task.detached(operation: { try UntetheredAlgorithm.determineWithIOB(inputs) }).value
                 else { throw UntetheredWatchError.noDetermination }
-                let (determination, autosens) = result
+                let (determination, autosens, iob) = result
                 if let autosens, let timestamp = autosens.timestamp, timestamp != previousAutosens {
                     // the phone continues from it after the hand-back
                     self.store.record(
@@ -148,11 +166,17 @@ extension UntetheredWatchManager {
                 let key = UntetheredRecord.determinationKey(determination.deliverAt ?? now)
                 let epoch = self.data.session.epoch
                 func record(enactedAt: Date?) {
+                    // c306: a temp kept because it was one pod step off (c305) is recorded at the rate that runs
+                    var recorded = determination
+                    if enactedAt != nil, let kept = self.keptTemp {
+                        recorded.rate = Decimal(kept.rate)
+                        recorded.duration = Decimal(kept.minutesLeft)
+                    }
                     self.store.record(
-                        UntetheredRecord(key: key, date: now, kind: .determination(determination, enactedAt: enactedAt)),
+                        UntetheredRecord(key: key, date: now, kind: .determination(recorded, enactedAt: enactedAt, iob: iob)),
                         epoch: epoch
                     )
-                    forNightscout = (determination, enactedAt)
+                    forNightscout = (recorded, enactedAt, iob)
                 }
                 func looped() {
                     self.store.update {
@@ -192,6 +216,7 @@ extension UntetheredWatchManager {
                                 ),
                                 epoch: self.data.session.epoch
                             )
+                            self.sendLoopHeartbeat(at: now, determination: determination)
                         }
                     } catch {
                         record(enactedAt: nil)
@@ -200,6 +225,11 @@ extension UntetheredWatchManager {
                     let rate = determination.rate.map { "\($0) U/h" } ?? "-"
                     let smb = determination.units.map { "\($0) U" } ?? "-"
                     let battery = Self.batteryText
+                    // c388: the watch's battery to the iPhone with each loop, for the iPhone's Nightscout status (when
+                    // it changed, or every 30 minutes). On 26 December (fourth tester) the watch was charging from
+                    // 9:20 PM and LoopFollow still showed its 30 % without ⚡ at 9:45: in watch mode the report went
+                    // only with the watch's own sensor readings
+                    WatchBatteryReport.sendIfChanged()
                     Task {
                         await WatchLogger.shared.log(
                             "⌚️ Untethered loop: BG \(determination.bg ?? 0), temp \(rate), SMB \(smb), battery \(battery)",
@@ -242,6 +272,13 @@ extension UntetheredWatchManager {
             if !self.loopHoldExpired, self.isActive {
                 await self.uploadToNightscout(forNightscout, grant: grant)
             }
+            // c356, 20 December (fourth tester): in watch mode nothing sent the battery regularly, only events outside
+            // it (a reading of the reader, the app coming to the front), so Nightscout had no watch battery from 6:00
+            // until the watch was put on at 9:45. Each loop checks; it still goes only when it changed or every 30 min.
+            if self.isActive {
+                WatchState.shared.reportBatteryIfChanged()
+                self.noteChargerState()
+            }
             // EJM0's idea (EJM0/Trio a418bdc): nothing more goes to the pod this wake, so its link drops now instead of
             // idling through OmnipodKit's 4 s hold, past the ~10 s of Bluetooth watchOS gives a background wake
             if enacts, WKApplication.shared().applicationState != .active, !self.isKeptAwake {
@@ -254,20 +291,86 @@ extension UntetheredWatchManager {
     }
 
     /// With the phone out of reach, the readings and the loop's status go to Nightscout from the watch
-    /// (`WatchNightscoutUploader`); with the phone in reach it uploads what the watch streams to it, as before. A
+    /// (`UntetheredNightscoutUploader`); with the phone in reach it uploads what the watch streams to it, as before. A
     /// status that went up is noted in the history, so the phone doesn't upload that loop again after the hand-back.
-    @MainActor func uploadToNightscout(_ loop: (determination: Determination, enactedAt: Date?)?, grant: UntetheredGrant) async {
-        guard !WCSession.default.isReachable, await WatchNightscoutUploader.shared.isConfigured else { return }
+    @MainActor func uploadToNightscout(
+        _ loop: (determination: Determination, enactedAt: Date?, iob: IOBEntry?)?,
+        grant: UntetheredGrant,
+        isRetry: Bool = false
+    ) async {
+        // c365, 21 December (fourth tester): the phone counted as reachable while it took none of the watch's records
+        // (its Trio updated, the watch app's install waiting: "Watch app is not installed"; or Trio held back while a
+        // game was in front), so nobody uploaded and LoopFollow waited. The watch uploads itself too once its oldest
+        // record has waited 10 minutes for the phone.
+        let phoneBehind = phoneBehindOnRecords()
+        nightscoutConfigured = await UntetheredNightscoutUploader.shared.isConfigured
+        // c371, 22 December (fourth tester): a 3.45 U breakfast bolus from the iPhone's treatments screen started on the
+        // watch at 6:52:20, but its record reached the iPhone, and so Nightscout, only at 6:59. The carbs were there at
+        // once, and LoopFollow warned of a missed bolus. A bolus goes up from the watch at once, under the pod's ID the
+        // iPhone uses too (c367), so the iPhone's later upload of it changes the same entry.
+        let bolusStartedAt = bolusForNightscoutAt
+        let bolusWaiting = bolusStartedAt.map { Date().timeIntervalSince($0) < Self.bolusUploadWindow } ?? false
+        // with the phone in reach and keeping up, only the boluses and carbs go: the phone uploads the rest, and an
+        // override or a loop status from both devices could show twice
+        let bolusOnly = WCSession.default.isReachable && !phoneBehind
+        guard !WCSession.default.isReachable || phoneBehind || bolusWaiting, nightscoutConfigured else {
+            // the phone uploads while it is in reach: nothing of the watch's is failing then
+            nightscoutRetry?.cancel()
+            nightscoutRetry = nil
+            nightscoutFailingSince = nil
+            return
+        }
+        if !isRetry {
+            nightscoutRetry?.cancel()
+            nightscoutRetry = nil
+        }
+        // c387: failing for a while: only every 15 minutes, a bolus's own upload as any other
+        let backingOff = nightscoutFailingSince.map { Date().timeIntervalSince($0) >= Self.nightscoutBackoffAfter } ?? false
+        if backingOff, let tried = nightscoutTriedAt, Date().timeIntervalSince(tried) < Self.nightscoutBackoffInterval {
+            return
+        }
+        nightscoutTriedAt = Date()
+        nightscoutUploadCount += 1
+        let upload = nightscoutUploadCount
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
+        // c308: the watch's battery in its own status too, while the phone's setting for it is on
+        var battery: (percent: Int, charging: Bool, at: Date)?
+        if WatchState.shared.watchBatteryToNightscout {
+            let device = WKInterfaceDevice.current()
+            if !device.isBatteryMonitoringEnabled { device.isBatteryMonitoringEnabled = true }
+            if device.batteryLevel >= 0 {
+                battery = (
+                    Int((device.batteryLevel * 100).rounded()),
+                    device.batteryState == .charging || device.batteryState == .full,
+                    Date()
+                )
+            }
+        }
+        // c309: the iPhone's battery as it last sent it, if within the hour: the watch uploads only while the phone
+        // is out of reach, so 15 minutes left Nightscout's battery blank for most of a day apart. An hour matches the
+        // watch's own battery in the phone's status.
+        let phone = WatchState.shared.phoneBattery.flatMap { Date().timeIntervalSince($0.at) < 60 * 60 ? ($0.percent, $0.charging) : nil }
+        // the TDD and the bolus recommendation the phone's own status carries (NightscoutManager.uploadDeviceStatus):
+        // its newest TDD row of the last 30 minutes, and the bolus calculator with no carbs
+        let tdd = data.tddRows.filter { $0.date > Date().addingTimeInterval(-30 * 60) }.max(by: { $0.date < $1.date })?.total
+        var recommendedBolus: Decimal?
+        if loop != nil {
+            recommendedBolus = await recommendBolus(carbs: 0, useReducedBolus: false, useSuperBolus: false)
+        }
         let status = loop.flatMap { loop in
             try? UntetheredNightscout.deviceStatus(
                 determination: loop.determination,
                 enactedAt: loop.enactedAt,
+                iob: loop.iob,
                 automates: grant.dosingMode.automation != .off,
                 units: grant.units,
                 bolusIncrement: grant.preferences.bolusIncrement,
                 dosingMode: grant.dosingMode.rawValue,
-                version: version
+                version: version,
+                watchBattery: battery,
+                phoneBattery: phone,
+                tdd: tdd,
+                recommendedBolus: recommendedBolus
             )
         }
         // the session's own doses and carbs: the phone's copy uploaded them before the start
@@ -281,17 +384,65 @@ extension UntetheredWatchManager {
             tempTargets: data.tempTargets,
             overrides: data.endedOverrides + (activeOverride(at: now).map { [Self.overrideRun($0, endedAt: nil)] } ?? [])
         )
-        let outcome = await WatchNightscoutUploader.shared.upload(glucose: data.glucose, status: status, treatments: treatments)
+        let outcome = bolusOnly
+            ? await UntetheredNightscoutUploader.shared.upload(
+                glucose: [],
+                status: nil,
+                treatments: treatments.filter { $0.insulin != nil || $0.carbs != nil }
+            )
+            : await UntetheredNightscoutUploader.shared.upload(
+                glucose: data.glucose,
+                status: status,
+                treatments: treatments,
+                sessionRunning: { [weak self] in await MainActor.run { self?.data.session.phase == .active } }
+            )
         if outcome.statusUploaded, let deliverAt = loop?.determination.deliverAt {
             store.record(
                 UntetheredRecord(key: UntetheredRecord.nightscoutKey(deliverAt), date: Date(), kind: .nightscoutUploaded(deliverAt)),
                 epoch: data.session.epoch
             )
         }
+        // c354, 20 December (#317): four uploads in a row failed at the edge of the home Wi-Fi, each waiting 5 minutes
+        // for the next loop, and followers saw nothing for 15 minutes. A failed upload is tried once more a minute
+        // later (one try: no radio spent while nothing gets through), and after 10 minutes the watch says so.
+        var retryNote = ""
+        if let failure = outcome.failure, failure != "not set up" {
+            if nightscoutFailingSince == nil { nightscoutFailingSince = now }
+            if backingOff {
+                retryNote = ", next try in 15 min"
+            } else if !isRetry {
+                retryNote = ", again in 60 s"
+                nightscoutRetry = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 60 * 1_000_000_000)
+                    guard let self, !Task.isCancelled, self.isActive, self.nightscoutUploadCount == upload else { return }
+                    self.nightscoutRetry = nil
+                    await self.uploadToNightscout(loop, grant: grant, isRetry: true)
+                }
+            }
+        } else if outcome.failure == nil {
+            // c372: the doses in this upload are in Nightscout now
+            let doses = (bolusOnly ? treatments.filter { $0.insulin != nil || $0.carbs != nil } : treatments)
+                .filter { $0.insulin != nil }.compactMap(\.id)
+            if !doses.isEmpty {
+                store.update { data in
+                    for id in doses { data.doseInNightscoutAt[id] = min(data.doseInNightscoutAt[id] ?? now, now) }
+                }
+            }
+            // not a bolus started while this upload ran: it goes with the next
+            if bolusWaiting, bolusForNightscoutAt == bolusStartedAt { bolusForNightscoutAt = nil }
+            if let since = nightscoutFailingSince {
+                let minutes = Int(now.timeIntervalSince(since) / 60)
+                Task { await WatchLogger.shared.log("⌚️ Nightscout: reached again after \(minutes) min of failed uploads", force: true) }
+            }
+            nightscoutFailingSince = nil
+        }
         guard outcome.entries > 0 || outcome.statusUploaded || outcome.treatments > 0 || outcome.failure != nil else { return }
         let what = "\(outcome.entries) reading(s)" + (outcome.statusUploaded ? ", the loop's status" : "")
             + (outcome.treatments > 0 ? ", \(outcome.treatments) treatment(s)" : "")
-        let line = outcome.failure.map { "⌚️ Nightscout: upload failed (\($0)) after \(what)" } ?? "⌚️ Nightscout: uploaded \(what)"
+        // the route of each request is logged on its own line ("Nightscout request …: via cellular")
+        let attempt = isRetry ? " (retry)" : ""
+        let line = outcome.failure.map { "⌚️ Nightscout: upload\(attempt) failed (\($0)) after \(what)\(retryNote)" }
+            ?? "⌚️ Nightscout: uploaded\(attempt) \(what)"
         Task { await WatchLogger.shared.log(line, force: true) }
     }
 
@@ -364,21 +515,61 @@ extension UntetheredWatchManager {
         store.record(UntetheredRecord(key: UntetheredRecord.tddKey(now), date: now, kind: .tdd(row)), epoch: data.session.epoch)
     }
 
-    /// The phone's `exponentialSmoothingGlucose` over the watch's readings: CGM only, the last day, at most
-    /// `GlucoseSmoothing.maximumReadings`.
+    /// c336: after each loop, its time and what it did go to the phone in the application context: only the newest is
+    /// kept, nothing queues up, and it isn't held back for the sensor's link as the history is. The phone shows the loop
+    /// at its next wake, before the records come (16 December, third tester: the watch looped every 5 min for 40 min,
+    /// and the phone, beside it, showed no loop for over 20 minutes). A few hundred bytes in a wake that runs anyway.
+    func sendLoopHeartbeat(at date: Date, determination: Determination) {
+        guard WCSession.isSupported(), WCSession.default.activationState == .activated else { return }
+        var beat: [String: Any] = ["date": date.timeIntervalSince1970, "epoch": data.session.epoch]
+        if let rate = determination.rate { beat["temp"] = NSDecimalNumber(decimal: rate).doubleValue }
+        if let units = determination.units { beat["smb"] = NSDecimalNumber(decimal: units).doubleValue }
+        if let iob = determination.iob { beat["iob"] = NSDecimalNumber(decimal: iob).doubleValue }
+        do {
+            try WatchAppContext.update(WatchMessageKeys.untetheredLoopHeartbeat, beat)
+        } catch {
+            Task { await WatchLogger.shared.log("⌚️ Untethered: loop heartbeat not handed to WatchConnectivity: \(error.localizedDescription)") }
+        }
+    }
+
+    /// The phone's `applyGlucoseSmoothing` over the watch's readings (c335): dev's UKF (#1302), as the phone doses
+    /// from since dev 1.0.2.142, instead of the exponential smoother, so a watch session and the phone smooth alike.
+    /// CGM only, the last 34 h and at most 500 readings, as the phone's fetch. The filter starts from what the phone's
+    /// had learned (the grant) and carries its learning from loop to loop, across relaunches too.
     func smoothGlucose() {
         guard data.grant?.smoothGlucose == true else { return }
-        let dayAgo = Date().addingTimeInterval(-24 * 60 * 60)
+        let since = Date().addingTimeInterval(-34 * 60 * 60)
         let readings = data.glucose
-            .filter { $0.sgv != nil && $0.dateString >= dayAgo }
+            .filter { $0.sgv != nil && $0.dateString >= since }
             .sorted { $0.dateString < $1.dateString }
-            .suffix(GlucoseSmoothing.maximumReadings)
-        let smoothed = GlucoseSmoothing.smoothed(readings.map { (date: $0.dateString, glucose: $0.sgv ?? 0) })
+            .suffix(500)
+        let epoch = data.session.epoch
+        let filter: UnscentedKalmanFilter
+        if let current = ukfSmoother, current.epoch == epoch {
+            filter = current.filter
+        } else {
+            filter = UnscentedKalmanFilter()
+            if let state = data.ukfState { filter.restore(state) }
+            ukfSmoother = (epoch, filter)
+        }
+        let smoothed = GlucoseSmoothing.ukfSmoothed(readings.map { (date: $0.dateString, glucose: $0.sgv ?? 0) }, smoother: filter)
+        let state = filter.persistedState
         store.update { data in
             for (reading, value) in zip(readings, smoothed) {
+                // as the phone: a 38 holds no smoothed value, so the algorithm reads the raw error value
+                if reading.sgv == 38 {
+                    data.smoothedGlucose[reading.id] = nil
+                    continue
+                }
                 if let value { data.smoothedGlucose[reading.id] = value }
             }
+            data.ukfState = state
         }
+        // c373: and to the phone, whose smoother continues from it after the hand-back
+        store.record(
+            UntetheredRecord(key: UntetheredRecord.smoothingKey, date: Date(), kind: .smoothingLearned(state)),
+            epoch: data.session.epoch
+        )
     }
 
     /// The phone's `APSManager.enactDetermination`: false when nothing could be enacted (a suspended or inoperable
@@ -393,14 +584,40 @@ extension UntetheredWatchManager {
         // a pod command watchOS can freeze half-way is what leaves the pod link stuck (2026-10-19 08:09,
         // 2026-10-20 02:25 and 12:11): none starts once the loop has no background time left
         guard !loopHoldExpired else { throw UntetheredWatchError.noBackgroundTime }
+        keptTemp = nil
+        // c328: the SMB first, then the temp, each in a fresh pod connection. Before, the temp went first and an SMB
+        // after a temp whose connection ran past 4.5 s waited for the next reading (c225): 203 of 690 SMB decisions
+        // in 20 days of watch logs, about 5 minutes late, and 63 of them gone at the next loop. An SMB connection takes
+        // about 3 s, so it rarely runs long; the temp after it isn't held back (a zero temp is the dosing engine's
+        // safety), and the log shows whether its connection then counts toward the watchOS limit.
+        var smbSent = false
+        // as the phone: no SMB on top of a bolus still running, e.g. the meal bolus just started
+        // c366: never on top of a pod command still unconfirmed, at the loop's start or now (Dan's review, finding 1)
+        let smbHeld = smbHeldForUncertainDelivery || pump.status.deliveryIsUncertain
+        if smbHeld, let units = determination.units, units > 0 {
+            Task { await WatchLogger.shared.log("⌚️ Untethered: SMB of \(units) U held, a pod command was unconfirmed", force: true) }
+        }
+        if data.grant?.dosingMode == dosingMode, let units = determination.units, units > 0,
+           pump.status.bolusState == .noBolus, !smbHeld
+        {
+            let smbLinkAt = Date()
+            await freshPodLink(pump, for: "SMB")
+            guard !loopHoldExpired else { throw UntetheredWatchError.noBackgroundTime }
+            guard mayDose else { throw UntetheredWatchError.noPump }
+            try await pump.enactBolus(units: units.nearestDouble, automatic: true)
+            notePodConnectionRun(pump, since: smbLinkAt, doneAt: Date(), for: "SMB")
+            smbSent = true
+            // c372: to Nightscout with this loop's upload, so a caregiver sees it before sending a bolus
+            bolusForNightscoutAt = Date()
+        }
         var sentTemp = false
-        var tempLinkAt: Date?
-        var tempDoneAt: Date?
-        if let rate = determination.rate, determination.duration != nil, tempAlreadyRunning(rate.nearestDouble, pump: pump) {
-            // not sent again; an SMB after it then goes in this wake
+        if let rate = determination.rate, let duration = determination.duration,
+           tempAlreadyRunning(rate.nearestDouble, minutes: Double(truncating: duration as NSNumber), pump: pump)
+        {
+            // not sent again
         } else if let rate = determination.rate, let duration = determination.duration {
-            tempLinkAt = Date()
-            await freshPodLink(pump, for: "temp basal")
+            let tempLinkAt = Date()
+            await freshPodLink(pump, for: smbSent ? "temp basal after the SMB" : "temp basal")
             guard !loopHoldExpired else { throw UntetheredWatchError.noBackgroundTime }
             guard mayDose else { throw UntetheredWatchError.noPump }
             try await pump.enactTempBasal(
@@ -408,33 +625,9 @@ extension UntetheredWatchManager {
                 for: TimeInterval(truncating: duration as NSNumber) * 60
             )
             sentTemp = true
-            tempDoneAt = Date()
+            notePodConnectionRun(pump, since: tempLinkAt, doneAt: Date(), for: smbSent ? "temp basal after the SMB" : "temp basal")
         }
-        // as the phone: no SMB on top of a bolus still running, e.g. the meal bolus just started
-        if data.grant?.dosingMode == dosingMode, let units = determination.units, units > 0,
-           pump.status.bolusState == .noBolus
-        {
-            guard !loopHoldExpired else { throw UntetheredWatchError.noBackgroundTime }
-            guard mayDose else { throw UntetheredWatchError.noPump }
-            // the SMB in a connection of its own, so it goes in this wake (no longer left for the next reading)
-            if let ran = tempConnectionRanLong(linkAt: tempLinkAt, doneAt: tempDoneAt) {
-                smbLeftAt = Date()
-                Task {
-                    await WatchLogger.shared.log(
-                        String(format: "⌚️ Untethered: SMB %@ U left for the next reading: the temp's pod connection ran %.1f s", "\(units)", ran),
-                        force: true
-                    )
-                }
-                return true
-            }
-            smbLeftAt = nil
-            await freshPodLink(pump, for: "SMB")
-            guard !loopHoldExpired else { throw UntetheredWatchError.noBackgroundTime }
-            guard mayDose else { throw UntetheredWatchError.noPump }
-            try await pump.enactBolus(units: units.nearestDouble, automatic: true)
-            return true
-        }
-        if !sentTemp { await readPodAheadOfNextWake(pump) }
+        if !sentTemp, !smbSent { await readPodAheadOfNextWake(pump) }
         return true
     }
 
@@ -461,36 +654,103 @@ extension UntetheredWatchManager {
         omnipod.releaseLink()
         // the disconnect goes through before the command dials again (a connect during a cancel can be lost)
         try? await Task.sleep(nanoseconds: 800_000_000)
+        // c306: and the sensor's link is closed first, up to 3 s more: a pod login with the sensor's link still open
+        // took over 2.5 s 31 times in 223, with it closed never (0 of 22; 9–10 December, first tester), and a slow
+        // login pushes the command past the ~6 s after which watchOS counts
+        var waited = 0
+        while waited < 30, watchCGMIsConnected(cgmManager), !loopHoldExpired {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            waited += 1
+        }
+        if waited > 0 {
+            let open = watchCGMIsConnected(cgmManager)
+            Task { await WatchLogger.shared.log(String(format: "⌚️ Untethered: the %@ waited %.1f s for the sensor's link to close%@", what, Double(waited) / 10, open ? " (still open)" : ""), force: true) }
+        }
         Task { await WatchLogger.shared.log("⌚️ Untethered: fresh pod connection for the \(what)", force: true) }
-    }
-
-    /// c225 (sysdiagnose of 25 November, 14:00): once a pod connection has gone past about 5 s, the watch stays over
-    /// the watchOS limit until the app is suspended, and a fresh connection doesn't start the clock again: the SMB's
-    /// connection after a temp that ended 5 s into its connection added 16 to the count. Temps that ended by 4 s
-    /// (13:00, 14:35) added nothing, and their SMBs in a connection of their own nothing either. So after a temp
-    /// that ran past 4.5 s the SMB waits for the next reading, which works it out again; only once in a row.
-    /// How long the temp's connection had run when the temp was done; nil when it stayed under the limit.
-    private func tempConnectionRanLong(linkAt: Date?, doneAt: Date?) -> TimeInterval? {
-        guard let linkAt, let doneAt, let connected = podConnectedAt, connected >= linkAt, connected <= doneAt,
-              WKApplication.shared().applicationState != .active, !isKeptAwake,
-              smbLeftAt.map({ Date().timeIntervalSince($0) > 8 * 60 }) ?? true
-        else { return nil }
-        let ran = doneAt.timeIntervalSince(connected)
-        return ran > 4.5 ? ran : nil
     }
 
     /// EJM0's idea (EJM0/Trio a418bdc): in a background wake, a temp at the rate already running with at least 15
     /// minutes left isn't sent again. oref re-sets a running zero temp every 5 to 10 minutes as its planned length
     /// changes, and each pod connection that runs past about 5 s counts toward the watchOS limit that cuts all of
     /// Trio's links near 200 (c221). The next wake can still extend it.
-    private func tempAlreadyRunning(_ rate: Double, pump: PumpManager) -> Bool {
+    private func tempAlreadyRunning(_ rate: Double, minutes: Double, pump: PumpManager) -> Bool {
+        // c328 (dnzxy, 16 December): a zero temp is always sent again, as the phone sends it: extending it is the
+        // dosing engine's safety when looping stops. 833 of the 855 temps not sent again in 20 days of watch logs were
+        // zero temps, and 308 of those had under 30 minutes left.
+        guard rate > 0 else { return false }
         guard WKApplication.shared().applicationState != .active, !isKeptAwake,
               case let .tempBasal(dose) = pump.status.basalDeliveryState,
-              dose.endDate.timeIntervalSinceNow >= 15 * 60, abs(dose.unitsPerHour - rate) < 0.001
+              dose.endDate.timeIntervalSinceNow >= 15 * 60
         else { return false }
-        let left = Int(dose.endDate.timeIntervalSinceNow / 60)
-        Task { await WatchLogger.shared.log("⌚️ Untethered: temp \(rate) U/h already running (\(left) min left), not sent again", force: true) }
+        let left = dose.endDate.timeIntervalSinceNow
+        // in the pod's steps of 0.05 U/h (c307, Claude's review: `< 0.1` in Doubles let two steps through, 1.15 vs
+        // 1.05 among them)
+        let steps = abs(Int((rate * 20).rounded()) - Int((dose.unitsPerHour * 20).rounded()))
+        let same = steps == 0
+        // c305: one step off, both above zero, kept too; a zero temp, one to or from zero, or a cancel (no minutes)
+        // always goes. A temp change was most of the pod connections that counted toward the watchOS limit
+        // (9–10 December, first tester: 57 of the 120 wakes with a temp change ran past it, 15 of the 99 without).
+        let close = steps == 1 && rate > 0 && dose.unitsPerHour > 0 && minutes > 0
+        guard same || close else { return false }
+        if close { keptTemp = (rate: dose.unitsPerHour, minutesLeft: Int(left / 60)) }
+        let what = same ? "already running" : String(format: "close to the %.2f U/h running", dose.unitsPerHour)
+        Task { await WatchLogger.shared.log("⌚️ Untethered: temp \(rate) U/h \(what) (\(Int(left / 60)) min left), not sent", force: true) }
         return true
+    }
+
+    /// c305: the watch's own estimate of the watchOS count that blocks Trio from a pod at 200. watchOS counts per pod,
+    /// across runs of Trio (watch sysdiagnoses, 1–10 December), each pod message that comes more than about 6 s after
+    /// the pod connection came up, one per 0.08–0.16 s (9 December: 7.0 s → 6, 6.5 s → 2, 6.6 s → 3, 6.0 s → 0).
+    static let podCountStartsAfter: TimeInterval = 6.0
+    static let podCountPerSecond = 8.0
+    /// Lower than the limit's 200 by more than the reads, looks and takeovers this doesn't count (c307).
+    static let podCountWarnAt = 120
+
+    /// When the watch last started, from the kernel.
+    static var bootTime: Int {
+        var boot = timeval()
+        var size = MemoryLayout<timeval>.stride
+        guard sysctlbyname("kern.boottime", &boot, &size, nil, 0) == 0 else { return 0 }
+        return Int(boot.tv_sec)
+    }
+    private static let podCountKey = "untethered.podCountEstimate"
+
+    private func notePodConnectionRun(_ pump: PumpManager, since linkAt: Date?, doneAt: Date?, for what: String) {
+        guard WKApplication.shared().applicationState != .active, !isKeptAwake,
+              let linkAt, let doneAt, let connected = podConnectedAt, connected >= linkAt, connected <= doneAt,
+              let activated = (pump as? OmniPumpManager)?.state.podState?.activatedAt
+        else { return }
+        let ran = doneAt.timeIntervalSince(connected)
+        let over = ran - Self.podCountStartsAfter
+        guard over > 0 else { return }
+        let added = max(1, Int((over * Self.podCountPerSecond).rounded(.up)))
+        // c306: a restart of the watch clears watchOS's count (10 December, first tester: the pod blocked since 03:24
+        // linked again after the restart), so the key holds the boot too. c307 (Claude's review): the pod's address
+        // and the kernel's boot time, which stay put (the expiry moves with each status, and the uptime leaves out
+        // the watch's sleep). c307b: the pod's activation time, not its address, which OmnipodKit keeps internal
+        let key = "\(Int(activated.timeIntervalSince1970))-\(Self.bootTime)"
+        let defaults = UserDefaults.standard
+        var counts = (defaults.dictionary(forKey: Self.podCountKey) as? [String: Int]) ?? [:]
+        // only the current pod is kept
+        let before = counts[key] ?? 0
+        counts = [key: before + added]
+        defaults.set(counts, forKey: Self.podCountKey)
+        let total = before + added
+        Task {
+            await WatchLogger.shared.log(
+                String(format: "⌚️ Untethered: the %@'s pod connection ran %.1f s, about %d more toward the watchOS limit; this pod about %d of 200", what, ran, added, total),
+                force: true
+            )
+        }
+        if before < Self.podCountWarnAt, total >= Self.podCountWarnAt {
+            notify(
+                id: "untethered.podCountHigh",
+                title: String(localized: "Watch Mode Near Its Limit on This Pod"),
+                body: String(
+                    localized: "watchOS blocks Trio from a pod after too many long pod connections in the background, and this pod is getting close. Hand the pump back to the iPhone before a long stretch, such as the night, or restart the watch: a restart starts the count again."
+                )
+            )
+        }
     }
 
     /// Test (20 November, first tester): a background wake that sends the pod nothing skips the pod read (its data
@@ -576,7 +836,7 @@ enum UntetheredWatchError: LocalizedError {
 extension PumpManager {
     func enactTempBasal(unitsPerHour: Double, for duration: TimeInterval) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            enactTempBasal(decisionId: nil, unitsPerHour: unitsPerHour, for: duration) { error in
+            enactTempBasal(doseId: UUID(), unitsPerHour: unitsPerHour, for: duration) { error in
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
             }
         }
@@ -584,7 +844,7 @@ extension PumpManager {
 
     func enactBolus(units: Double, automatic: Bool) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            enactBolus(decisionId: nil, units: units, activationType: automatic ? .automatic : .manualRecommendationAccepted) { error in
+            enactBolus(doseId: UUID(), units: units, activationType: automatic ? .automatic : .manualRecommendationAccepted) { error in
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
             }
         }
@@ -670,7 +930,18 @@ extension UntetheredWatchManager {
         case remote
     }
 
-    func bolus(_ units: Decimal, source: BolusSource = .watch, completion: @escaping (Bool, String) -> Void) {
+    /// - Parameters:
+    ///   - confirming: the checks the user dialed the crown to bolus through (a watch bolus), with when they were
+    ///     asked; past `overrideLifetime` every check runs again on current IOB.
+    ///   - needsConfirmation: a watch bolus over max IOB, or with IOB unknown: asks the user to dial the crown again,
+    ///     as the phone's bolus screen does since #1648 (dnzxy's watch mode, 4 December). Max bolus still limits.
+    func bolus(
+        _ units: Decimal,
+        source: BolusSource = .watch,
+        confirming: PendingBolusOverride? = nil,
+        needsConfirmation: ((PendingBolusOverride) -> Void)? = nil,
+        completion: @escaping (Bool, String) -> Void
+    ) {
         func log(_ line: String) {
             Task { await WatchLogger.shared.log("⌚️ Untethered bolus (\(source.rawValue)): \(line)", force: true) }
         }
@@ -701,6 +972,11 @@ extension UntetheredWatchManager {
             return completion(false, reason)
         }
         let amount = min(units, grant.maxBolus)
+        if let needsConfirmation, let question = iobQuestion(amount, grant: grant, confirming: confirming) {
+            log("needs confirmation: \(question.reason)")
+            return needsConfirmation(question)
+        }
+        if let confirming { log("confirmed past \(confirming.overriddenChecks.sorted())") }
         // the watch's amount can come as a Float: 0.7 as 0.69999998, which the pod's step rounds down to 0.65 (third
         // tester, 2 December); to the thousandth first, then to the pod's step
         let rounded = pump.roundToSupportedBolusVolume(units: (amount.nearestDouble * 1000).rounded() / 1000)
@@ -712,20 +988,84 @@ extension UntetheredWatchManager {
                 self.notifyBolus(Decimal(rounded), delivered: false, message: handingBack, source: source)
                 return completion(false, handingBack)
             }
+            // c366 (Dan's review, 22 December, finding 2): no bolus while an earlier pod command is unconfirmed. The
+            // pod is read, which settles it, and this bolus is refused either way: its amount and its checks (max IOB,
+            // boluses since a remote one was sent) ran on IOB without the settled dose. Entered again, it is checked
+            // on IOB that has it.
+            if pump.status.deliveryIsUncertain {
+                if let odometer = pump as? PumpDeliveryOdometer { _ = await odometer.refreshDeliveredUnits() }
+                let reason = pump.status.deliveryIsUncertain
+                    ? Self.unconfirmedPodCommandMessage
+                    : Self.settledPodCommandMessage
+                log("not delivered: \(reason)")
+                self.notifyBolus(Decimal(rounded), delivered: false, message: reason, source: source)
+                completion(false, reason)
+                self.runLoop(.treatment)
+                return
+            }
             do {
                 try await pump.enactBolus(units: rounded, automatic: false)
                 log("\(rounded) U started")
+                // c371: to Nightscout at once, with the next loop's upload (`uploadToNightscout`)
+                self.bolusForNightscoutAt = Date()
                 self.notifyBolus(Decimal(rounded), delivered: true, message: nil, source: source)
-                completion(true, String(localized: "Bolus started."))
+                completion(true, Self.bolusStartedMessage)
                 // as the phone's `enactBolus`: IOB and the forecast take the bolus in at once
                 self.runLoop(.treatment)
             } catch {
+                // c366: a lost answer is no failure. The pod may have taken the bolus, and saying "not delivered"
+                // invites giving it again: it is answered as possibly given, with what to do. Only the pump's own
+                // "uncertain delivery" counts; another error means this bolus was certainly not sent.
+                if Self.isUncertainDelivery(error) {
+                    log("not confirmed: \(error.localizedDescription)")
+                    self.notifyBolusUnconfirmed(Decimal(rounded), source: source)
+                    completion(true, Self.unconfirmedBolusMessage(Decimal(rounded)))
+                    // the next reading's loop reads the pod, which settles it, and counts the bolus if the pod gave it
+                    self.runLoop(.treatment)
+                    return
+                }
                 log("not delivered: \(error.localizedDescription)")
                 self.notifyBolus(Decimal(rounded), delivered: false, message: error.localizedDescription, source: source)
                 completion(false, error.localizedDescription)
                 self.yieldIfPhoneTookPod()
             }
         }
+    }
+
+    /// c366: the pump's answer to a pod command was lost, so whether it was given is unknown until the pod is read.
+    static func isUncertainDelivery(_ error: Error) -> Bool {
+        if let pumpError = error as? PumpManagerError, case .uncertainDelivery = pumpError { return true }
+        return false
+    }
+
+    static let bolusStartedMessage = String(localized: "Bolus started.")
+
+    /// c371: how long a bolus waits to go up from the watch before the usual rules (phone away or behind) decide again.
+    static let bolusUploadWindow: TimeInterval = 15 * 60
+
+    static let settledPodCommandMessage = String(
+        localized: "The pod's answer to an earlier command had been lost. The pod is checked now and IOB is up to date: check IOB, then enter the bolus again if it's still needed."
+    )
+
+    static let unconfirmedPodCommandMessage = String(
+        localized: "An earlier pod command isn't confirmed yet, so no bolus goes out. Keep the watch near the pod and try again in a few minutes."
+    )
+
+    static func unconfirmedBolusMessage(_ units: Decimal) -> String {
+        let amount = NSDecimalNumber(decimal: units).doubleValue.formatted(.number.precision(.fractionLength(0 ... 2)))
+        return String(
+            localized: "\(amount) U not confirmed: the pod's answer was lost, and it may have been given. Don't repeat it. Trio checks the pod and counts it if it was."
+        )
+    }
+
+    /// Said on the wrist like a failed bolus, but never as "not delivered".
+    private func notifyBolusUnconfirmed(_ units: Decimal, source: BolusSource) {
+        guard source == .remote || WKApplication.shared().applicationState != .active else { return }
+        notify(
+            id: Self.notificationPrefix + "bolus",
+            title: source == .remote ? String(localized: "Remote Bolus Not Confirmed") : String(localized: "Bolus Not Confirmed"),
+            body: Self.unconfirmedBolusMessage(units)
+        )
     }
 
     /// Said on the wrist, as it can come while nobody looks: always for a remote bolus, for one from the watch only
@@ -776,7 +1116,7 @@ extension UntetheredWatchManager {
         func log(_ line: String) {
             Task { await WatchLogger.shared.log("⌚️ Untethered remote command (\(via)): \(line)", force: true) }
         }
-        log("\(treatment.summary), sent \(Int(age)) s ago")
+        log("\(treatment.summary), sent \(Int(age)) s ago\(treatment.validFor != nil ? ", from the iPhone's screens" : "")")
         func answer(_ delivered: Bool, _ message: String) {
             log(delivered ? "done: \(message)" : "refused: \(message)")
             if let reply {
@@ -787,12 +1127,28 @@ extension UntetheredWatchManager {
         }
         func refuse(_ reason: String) {
             answer(false, reason)
-            notify(id: Self.notificationPrefix + "remote", title: String(localized: "Remote Command Refused"), body: reason)
+            // c329: says what didn't happen, time-sensitive so it buzzes and stays, and for an entry from the
+            // iPhone's own screens (made by the person with the watch) what to do. On 15 December (third tester) a
+            // meal bolus from the iPhone's bolus screen reached the watch 129 s late, was refused, and "Remote
+            // Command Refused" went by unnoticed until the meal was entered again 15 minutes later.
+            let hasBolus = (treatment.bolus ?? 0) > 0
+            let hasMeal = (treatment.carbs ?? 0) > 0 || (treatment.fat ?? 0) > 0 || (treatment.protein ?? 0) > 0
+            let title: String
+            switch (hasMeal, hasBolus) {
+            case (true, true): title = String(localized: "Meal and Bolus Not Done")
+            case (true, false): title = String(localized: "Meal Not Logged")
+            case (false, true): title = String(localized: "Bolus Not Given")
+            default: title = String(localized: "Remote Command Refused")
+            }
+            let body = treatment.validFor != nil
+                ? reason + " " + String(localized: "Enter it again on the watch.")
+                : reason
+            notify(id: Self.notificationPrefix + "remote", title: title, body: body, asksForAction: true)
         }
         guard data.session.phase == .active, epoch == data.session.epoch, !isFinalizing, pumpManager != nil,
               let grant = data.grant
         else { return refuse(String(localized: "Command rejected: the Apple Watch doesn't have the pump right now.")) }
-        guard age <= UntetheredRemoteTreatment.window else {
+        guard age <= treatment.validFor ?? UntetheredRemoteTreatment.window else {
             return refuse(String(localized: "Command rejected: the message is too old (sent \(Int(age)) seconds ago)."))
         }
         guard age >= -UntetheredRemoteTreatment.window else {
@@ -815,7 +1171,7 @@ extension UntetheredWatchManager {
                 fat: NSDecimalNumber(decimal: fat).intValue,
                 protein: NSDecimalNumber(decimal: protein).intValue,
                 at: treatment.carbsDate ?? now,
-                note: Self.remoteMealNote
+                note: treatment.note ?? Self.remoteMealNote
             )
         }
         guard let units = treatment.bolus, units > 0 else {
@@ -827,7 +1183,12 @@ extension UntetheredWatchManager {
             return answer(true, String(localized: "Meal logged on the Apple Watch"))
         }
         // as the phone, after the meal is logged: the bolus is checked on its own
-        if let reason = remoteBolusRejection(units, since: treatment.sentAt, grant: grant) {
+        if let reason = remoteBolusRejection(
+            units,
+            since: treatment.sentAt,
+            grant: grant,
+            fromLoopFollow: treatment.validFor == nil
+        ) {
             return refuse(isMeal ? String(localized: "Meal logged, bolus not given. \(reason)") : reason)
         }
         if let busy = remoteBolusBusyReason() {
@@ -835,7 +1196,12 @@ extension UntetheredWatchManager {
         }
         bolus(units, source: .remote) { delivered, message in
             DispatchQueue.main.async {
-                answer(delivered, delivered ? String(localized: "Bolus started on the Apple Watch") : message)
+                // c366: a bolus whose answer was lost is answered as possibly given, with its own message
+                answer(
+                    delivered,
+                    delivered && message == Self.bolusStartedMessage
+                        ? String(localized: "Bolus started on the Apple Watch") : message
+                )
             }
         }
     }
@@ -877,7 +1243,7 @@ extension UntetheredWatchManager {
         guard data.session.phase == .active, epoch == data.session.epoch, !isFinalizing, let grant = data.grant else {
             return answer(false, String(localized: "Command rejected: the Apple Watch doesn't have the pump right now."))
         }
-        guard age <= UntetheredRemoteTreatment.window else {
+        guard age <= adjustment.validFor ?? UntetheredRemoteTreatment.window else {
             return answer(false, String(localized: "Command rejected: the message is too old (sent \(Int(age)) seconds ago)."))
         }
         guard age >= -UntetheredRemoteTreatment.window else {
@@ -901,9 +1267,29 @@ extension UntetheredWatchManager {
             }
             activateTempTarget(targetMgdl: target, minutes: minutes, halfBasalTarget: grant.preferences.halfBasalExerciseTarget)
             answer(true, String(localized: "Temp target set on the Apple Watch"))
+        case let .startTempTargetPreset(name):
+            guard grant.tempTargetPresets.contains(where: { $0.name == name }) else {
+                return answer(false, String(localized: "Command rejected: Preset \"\(name)\" not found."))
+            }
+            activateTempTarget(named: name)
+            answer(true, String(localized: "Temp target set on the Apple Watch"))
         case .cancelTempTarget:
             endTempTarget()
             answer(true, String(localized: "Temp target canceled on the Apple Watch"))
+        case let .editMeal(id, carbs, fat, protein, date):
+            // checked on the phone (amounts, limits, age); here only whether the watch has the meal
+            guard data.carbs.contains(where: { $0.id == id }) else {
+                return answer(false, String(localized: "Command rejected: the meal isn't on the Apple Watch."))
+            }
+            changeMeal(id: id, carbs: min(carbs, grant.maxCarbs), fat: fat, protein: protein, at: date)
+            answer(true, String(localized: "Meal updated on the Apple Watch"))
+        case let .deleteMeal(id):
+            guard data.carbs.contains(where: { $0.id == id }) else {
+                return answer(false, String(localized: "Command rejected: the meal isn't on the Apple Watch."))
+            }
+            deleteCarbs(id: id)
+            Task { await WatchLogger.shared.log("⌚️ Untethered: meal deleted on the watch (remote)", force: true) }
+            answer(true, String(localized: "Meal deleted on the Apple Watch"))
         }
     }
 
@@ -1007,6 +1393,8 @@ extension UntetheredWatchManager {
             scheduledHandbackWarning = nil
             UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [Self.handbackUnconfirmedID])
         }
+        // c379: a stall of the phone's replies belongs to the session
+        if data.session.phase == .idle { resetReplyStall() }
         if data.session.phase != .idle {
             UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [Self.phoneSilentID])
         }
@@ -1018,6 +1406,7 @@ extension UntetheredWatchManager {
         let state = WatchState.shared
         guard data.session.phase == .idle, state.fallbackLoop, state.untetheredMode, state.allowUntetheredStartWithoutPhone
         else { return }
+        guard !dropPhoneSilentWarningOnCharger() else { return }
         // about once a minute is enough: the phone's messages come in bursts
         guard Date().timeIntervalSince(phoneSilentScheduledAt ?? .distantPast) > 60 else { return }
         phoneSilentScheduledAt = Date()
@@ -1030,20 +1419,76 @@ extension UntetheredWatchManager {
         )
     }
 
-    /// `BolusSafetyEvaluator`'s rules (phone only) with the watch's numbers.
-    private func remoteBolusRejection(_ units: Decimal, since sentAt: Date, grant: UntetheredGrant) -> String? {
-        if units > grant.maxBolus {
-            return String(localized: "Command rejected: bolus amount (\(units) units) exceeds the maximum allowed (\(grant.maxBolus) units).")
+    /// On the charger the watch sleeps, and the phone's messages wait until it wakes: the warning came on 8 December
+    /// (tester) after two hours of charging while the iPhone looped all along. While the watch charges, no warning
+    /// is pending; it is set again with the phone's first message after the charger. True when it dropped it.
+    @discardableResult
+    func dropPhoneSilentWarningOnCharger() -> Bool {
+        guard Self.isCharging else { return false }
+        if phoneSilentScheduledAt != nil {
+            phoneSilentScheduledAt = nil
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [Self.phoneSilentID])
+            Task { await WatchLogger.shared.log("⌚️ Untethered: on the charger, no \"No Word From iPhone\" warning") }
         }
-        // the last loop's IOB, while it is recent, with the boluses since it: the loop's own SMB and anything after
-        // it, which its IOB (calculated before them) doesn't hold
+        return true
+    }
+
+    /// The last loop's IOB, while it is recent, with the boluses since it: the loop's own SMB and anything after
+    /// it, which its IOB (calculated before them) doesn't hold. Nil if the watch hasn't looped lately.
+    private func currentIOB() -> Decimal? {
         guard let lastLoop = data.lastLoopDate, Date().timeIntervalSince(lastLoop) < Self.remoteIOBMaxAge,
               let loopIOB = data.lastDetermination?.iob
-        else { return String(localized: "Command rejected: current IOB is not available.") }
+        else { return nil }
         let sinceLoop = data.pumpHistory
             .filter { [.bolus, .smb].contains($0.type) && $0.timestamp >= lastLoop }
             .reduce(Decimal(0)) { $0 + ($1.amount ?? 0) }
-        let iob = loopIOB + sinceLoop
+        return loopIOB + sinceLoop
+    }
+
+    /// How long a confirmation past a failed check holds, as the phone's `BolusSafetyCheck.overrideLifetimeMinutes`.
+    static let overrideLifetime: TimeInterval = 6 * 60
+
+    /// The question to ask before a watch bolus, as the phone's `BolusSafetyEvaluator.evaluateLimits`: IOB unknown,
+    /// or the bolus would go over max IOB, and the user hasn't confirmed past that check in the last 6 minutes.
+    /// The raw values are the phone's `BolusSafetyCheck` ones.
+    private func iobQuestion(_ units: Decimal, grant: UntetheredGrant, confirming: PendingBolusOverride?) -> PendingBolusOverride? {
+        let now = Date().timeIntervalSince1970
+        var confirmed = Set<String>()
+        if let confirming, (0 ... Self.overrideLifetime).contains(now - confirming.issuedAt) {
+            confirmed = Set(confirming.overriddenChecks)
+        }
+        guard let iob = currentIOB() else {
+            guard !confirmed.contains("iob_available") else { return nil }
+            return PendingBolusOverride(
+                amount: units,
+                reason: String(localized: "Bolus blocked: current IOB is not available."),
+                overriddenChecks: Array(confirmed.union(["iob_available"])),
+                issuedAt: now
+            )
+        }
+        let maxIOB = grant.preferences.clamped(for: grant.dosingMode).maxIOB
+        guard iob + units > maxIOB, !confirmed.contains("max_iob") else { return nil }
+        return PendingBolusOverride(
+            amount: units,
+            reason: String(
+                localized: "Bolus blocked: a \(units.formatted()) U bolus would exceed max IOB (\(maxIOB.formatted()) U). Current IOB: \(iob.rounded(scale: 2, roundingMode: .plain).formatted()) U."
+            ),
+            overriddenChecks: Array(confirmed.union(["max_iob"])),
+            issuedAt: now
+        )
+    }
+
+    /// `BolusSafetyEvaluator`'s rules (phone only) with the watch's numbers.
+    private func remoteBolusRejection(
+        _ units: Decimal,
+        since sentAt: Date,
+        grant: UntetheredGrant,
+        fromLoopFollow: Bool
+    ) -> String? {
+        if units > grant.maxBolus {
+            return String(localized: "Command rejected: bolus amount (\(units) units) exceeds the maximum allowed (\(grant.maxBolus) units).")
+        }
+        guard let iob = currentIOB() else { return String(localized: "Command rejected: current IOB is not available.") }
         let maxIOB = grant.preferences.clamped(for: grant.dosingMode).maxIOB
         if iob + units > maxIOB {
             return String(localized: "Command rejected: bolus amount (\(units) units) would exceed max IOB (\(maxIOB) units). Current IOB: \(iob) units.")
@@ -1053,6 +1498,25 @@ extension UntetheredWatchManager {
             .reduce(Decimal(0)) { $0 + ($1.amount ?? 0) }
         if recent >= units * Self.remoteRecentBolusThreshold {
             return String(localized: "Command rejected: boluses totaling more than 20% of the requested amount have been delivered since the command was sent.")
+        }
+        // c372: and before it was sent, while not in Nightscout yet, so the sender couldn't have seen them. LoopFollow
+        // only: a command from the iPhone's screens comes from the person beside the watch. Not without Nightscout.
+        if fromLoopFollow, nightscoutConfigured,
+           let unknown = UntetheredRemoteGuard.unknownBoluses(
+               data.pumpHistory,
+               inNightscoutAt: data.doseInNightscoutAt,
+               waiting: Set(data.pending.values.flatMap(\.keys)),
+               sentAt: sentAt,
+               sessionStart: data.session.startStatus?.date,
+               now: Date()
+           ),
+           UntetheredRemoteGuard.rejects(unknown, requested: units)
+        {
+            let time = unknown.newestDate.formatted(date: .omitted, time: .shortened)
+            let amount = NSDecimalNumber(decimal: unknown.newestUnits).doubleValue.formatted(.number.precision(.fractionLength(0 ... 2)))
+            return String(
+                localized: "Command rejected: \(amount) U was given at \(time) and wasn't in Nightscout yet when this was sent. Check, and send it again if it's still needed."
+            )
         }
         return nil
     }
@@ -1081,12 +1545,16 @@ extension UntetheredWatchManager {
     private static let remoteIOBMaxAge: TimeInterval = 15 * 60
     private static let handledRemoteKey = "untethered.handledRemoteTreatments"
 
-    /// Remembered across relaunches for as long as a command can be acted on: the queued copy may wake a new process.
+    /// Remembered across relaunches for a day: the queued copy may wake a new process, and comes when the phone is back.
+    /// c357, 20 December (fourth tester): a temp target set straight from LoopFollow at 13:18 came again through the
+    /// iPhone 22 minutes later, after the 20 minutes it was remembered for, and was refused as too old with a
+    /// "Remote Command Refused" notification while it ran. Now a late copy is dropped silently.
+    private static let handledRemoteKept: TimeInterval = 24 * 60 * 60
     private static func claimRemoteTreatment(_ id: UUID) -> Bool {
         let defaults = UserDefaults.standard
         let now = Date().timeIntervalSince1970
         var handled = (defaults.dictionary(forKey: handledRemoteKey) as? [String: Double] ?? [:])
-            .filter { now - $0.value < UntetheredRemoteTreatment.window * 2 }
+            .filter { now - $0.value < handledRemoteKept }
         guard handled[id.uuidString] == nil else { return false }
         handled[id.uuidString] = now
         defaults.set(handled, forKey: handledRemoteKey)
@@ -1243,7 +1711,20 @@ extension UntetheredWatchManager {
             isFPU: old.isFPU,
             fpuID: old.fpuID
         )
-        store.update { $0.carbs = $0.carbs.map { $0.id == id ? entry : $0 } }
+        // c350: the meal's carb equivalents move with its time, as the phone makes them again from the meal's new time
+        let family = old.isFPU == true ? nil : old.fpuID
+        let shift = date.timeIntervalSince(old.actualDate ?? old.createdAt)
+        store.update {
+            $0.carbs = $0.carbs.map { carbs in
+                if carbs.id == id { return entry }
+                guard let family, carbs.isFPU == true, carbs.fpuID == family, shift != 0 else { return carbs }
+                return CarbsEntry(
+                    id: carbs.id, createdAt: carbs.createdAt.addingTimeInterval(shift),
+                    actualDate: carbs.actualDate.map { $0.addingTimeInterval(shift) }, carbs: carbs.carbs, fat: carbs.fat,
+                    protein: carbs.protein, note: carbs.note, enteredBy: carbs.enteredBy, isFPU: carbs.isFPU, fpuID: carbs.fpuID
+                )
+            }
+        }
         store.record(
             UntetheredRecord(key: UntetheredRecord.carbsKey(id), date: date, kind: .carbs(entry)),
             epoch: data.session.epoch
@@ -1253,8 +1734,39 @@ extension UntetheredWatchManager {
         runLoop(.treatment)
     }
 
+    /// c343: a meal changed from LoopFollow: carbs and time, under the same id and record key, so the phone replaces
+    /// its entry as for an edit on the watch. Meals with fat or protein, before or after, don't come here (c350: the
+    /// phone refuses those edits while the watch has the pump).
+    func changeMeal(id: String, carbs: Decimal, fat: Decimal, protein: Decimal, at date: Date) {
+        guard let old = data.carbs.first(where: { $0.id == id }) else { return }
+        let entry = CarbsEntry(
+            id: id,
+            createdAt: old.createdAt,
+            actualDate: date,
+            carbs: carbs,
+            fat: fat > 0 ? fat : nil,
+            protein: protein > 0 ? protein : nil,
+            note: old.note,
+            enteredBy: old.enteredBy,
+            isFPU: old.isFPU,
+            // c350: the phone sends only meals without fat or protein, before and after; the watch has no equivalents for them
+            fpuID: old.fpuID
+        )
+        store.update { $0.carbs = $0.carbs.map { $0.id == id ? entry : $0 } }
+        store.record(
+            UntetheredRecord(key: UntetheredRecord.carbsKey(id), date: date, kind: .carbs(entry)),
+            epoch: data.session.epoch
+        )
+        Task { await WatchLogger.shared.log("⌚️ Untethered: meal changed on the watch (remote): \(carbs) g carbs", force: true) }
+        refresh()
+        runLoop(.treatment)
+    }
+
     func deleteCarbs(id: String) {
-        store.update { $0.carbs.removeAll { $0.id == id } }
+        // c350: a meal's carb equivalents (fat and protein) go with it, as on the phone (`deleteCarbsEntryStored`,
+        // by fpuID): left behind, the watch's loop kept counting carbs that no longer exist (code review, 20 December)
+        let family = data.carbs.first(where: { $0.id == id && $0.isFPU != true })?.fpuID
+        store.update { $0.carbs.removeAll { $0.id == id || (family != nil && $0.isFPU == true && $0.fpuID == family) } }
         store.record(
             UntetheredRecord(key: UntetheredRecord.carbsKey(id), date: Date(), kind: .carbsDeleted(id: id)),
             epoch: data.session.epoch
@@ -1425,98 +1937,94 @@ extension UntetheredWatchManager: PumpManagerDelegate {
 
     func pumpManager(_: PumpManager, didUpdatePumpRecordsBasalProfileStartEvents _: Bool) {}
 
-    func pumpManager(_ manager: PumpManager, didError error: PumpManagerError) {
-        guard isSessionPump(manager as AnyObject) else {
-            Task { await WatchLogger.shared.log("⌚️ Untethered: fallback — the look's pump: \(error.localizedDescription)", force: true) }
-            return
+    func pumpManager(_ manager: PumpManager, didError error: PumpManagerError) async {
+        await MainActor.run {
+            guard isSessionPump(manager as AnyObject) else {
+                Task { await WatchLogger.shared.log("⌚️ Untethered: fallback — the look's pump: \(error.localizedDescription)", force: true) }
+                return
+            }
+            setError(error.localizedDescription)
         }
-        setError(error.localizedDescription)
     }
 
     func pumpManager(
         _ manager: PumpManager,
         hasNewPumpEvents events: [NewPumpEvent],
         lastReconciliation _: Date?,
-        replacePendingEvents: Bool,
-        completion: @escaping (Error?) -> Void
-    ) {
-        // the look only reads the pod; its records are the phone's
-        guard isSessionPump(manager as AnyObject) else { return completion(nil) }
-        let increment = data.grant?.preferences.bolusIncrement ?? 0.05
-        let epoch = data.session.epoch
-        let identifiers = events.map { event in
-            event.dose?.syncIdentifier.flatMap { $0.isEmpty ? nil : $0 } ?? event.raw.map { String(format: "%02x", $0) }.joined()
-        }
-        // a bolus that ends, or is cancelled, is booked with what it delivered: IOB and the forecast follow at once
-        let wasMutable = store.data.mutablePumpEventIDs
-        let bolusFinalized = zip(events, identifiers).contains { event, id in
-            event.type == .bolus && event.dose?.isMutable == false && wasMutable.contains(id)
-        }
-        // one save for all of them: the pod's session waits for this completion with its connection open, and each
-        // save writes the full session state
-        store.update { saved in
-            if replacePendingEvents {
-                let dropped = saved.mutablePumpEventIDs.subtracting(identifiers)
-                saved.removePumpEvents(dropped)
-                saved.mutablePumpEventIDs = []
-                for id in dropped {
-                    saved.keep(
-                        UntetheredRecord(key: UntetheredRecord.pumpEventKey(id), date: Date(), kind: .pumpEventDropped(id)),
-                        epoch: epoch
+        replacePendingEvents: Bool
+    ) async throws {
+        await MainActor.run {
+            // the look only reads the pod; its records are the phone's
+            guard isSessionPump(manager as AnyObject) else { return }
+            let increment = data.grant?.preferences.bolusIncrement ?? 0.05
+            let epoch = data.session.epoch
+            let identifiers = events.map { event in
+                event.dose?.syncIdentifier.flatMap { $0.isEmpty ? nil : $0 } ?? event.raw.map { String(format: "%02x", $0) }.joined()
+            }
+            // a bolus that ends, or is cancelled, is booked with what it delivered: IOB and the forecast follow at once
+            let wasMutable = store.data.mutablePumpEventIDs
+            let bolusFinalized = zip(events, identifiers).contains { event, id in
+                event.type == .bolus && event.dose?.isMutable == false && wasMutable.contains(id)
+            }
+            // one save for all of them: the pod's session waits for this call with its connection open, and each save
+            // writes the full session state
+            store.update { saved in
+                if replacePendingEvents {
+                    let dropped = saved.mutablePumpEventIDs.subtracting(identifiers)
+                    saved.removePumpEvents(dropped)
+                    saved.mutablePumpEventIDs = []
+                    for id in dropped {
+                        saved.keep(
+                            UntetheredRecord(key: UntetheredRecord.pumpEventKey(id), date: Date(), kind: .pumpEventDropped(id)),
+                            epoch: epoch
+                        )
+                    }
+                }
+                for (event, identifier) in zip(events, identifiers) {
+                    if event.dose?.isMutable == true { saved.mutablePumpEventIDs.insert(identifier) }
+                    saved.upsertPumpEvent(
+                        id: identifier,
+                        history: UntetheredAlgorithm.historyEvents(event, id: identifier, bolusIncrement: increment),
+                        tdd: UntetheredAlgorithm.tddEvent(event, id: identifier, bolusIncrement: increment)
                     )
+                    if let raw = try? PropertyListSerialization.data(fromPropertyList: event.rawValue, format: .binary, options: 0) {
+                        saved.keep(
+                            UntetheredRecord(key: UntetheredRecord.pumpEventKey(identifier), date: event.date, kind: .pumpEvent(raw)),
+                            epoch: epoch
+                        )
+                    }
                 }
             }
-            for (event, identifier) in zip(events, identifiers) {
-                if event.dose?.isMutable == true { saved.mutablePumpEventIDs.insert(identifier) }
-                saved.upsertPumpEvent(
-                    id: identifier,
-                    history: UntetheredAlgorithm.historyEvents(event, id: identifier, bolusIncrement: increment),
-                    tdd: UntetheredAlgorithm.tddEvent(event, id: identifier, bolusIncrement: increment)
-                )
-                if let raw = try? PropertyListSerialization.data(fromPropertyList: event.rawValue, format: .binary, options: 0) {
-                    saved.keep(
-                        UntetheredRecord(key: UntetheredRecord.pumpEventKey(identifier), date: event.date, kind: .pumpEvent(raw)),
-                        epoch: epoch
-                    )
-                }
-            }
+            refresh()
+            if bolusFinalized { DispatchQueue.main.async { self.runLoop(.treatment) } }
         }
-        refresh()
-        completion(nil)
-        if bolusFinalized { DispatchQueue.main.async { self.runLoop(.treatment) } }
     }
 
     func pumpManager(
         _ manager: PumpManager,
         didReadReservoirValue units: Double,
-        at date: Date,
-        completion: @escaping (Result<
-            (newValue: ReservoirValue, lastValue: ReservoirValue?, areStoredValuesContinuous: Bool),
-            Error
-        >)
-            -> Void
-    ) {
-        if isSessionPump(manager as AnyObject) { store.update { $0.reservoir = Decimal(units) } }
-        completion(.success((
+        at date: Date
+    ) async throws -> (newValue: ReservoirValue, lastValue: ReservoirValue?, areStoredValuesContinuous: Bool) {
+        await MainActor.run {
+            if self.isSessionPump(manager as AnyObject) { self.store.update { $0.reservoir = Decimal(units) } }
+        }
+        return (
             newValue: WatchReservoir(startDate: date, unitVolume: units),
             lastValue: nil,
             areStoredValuesContinuous: true
-        )))
+        )
     }
 
     func pumpManager(_: PumpManager, didAdjustPumpClockBy _: TimeInterval) {}
 
-    func pumpManagerDidUpdateState(_: PumpManager) {
-        savePumpState()
+    func pumpManagerDidUpdateState(_: PumpManager) async {
+        await MainActor.run { self.savePumpState() }
     }
 
     func pumpManager(
         _: PumpManager,
-        didRequestBasalRateScheduleChange _: BasalRateSchedule,
-        completion: @escaping (Error?) -> Void
-    ) {
-        completion(nil)
-    }
+        didRequestBasalRateScheduleChange _: BasalRateSchedule
+    ) async throws {}
 
     func startDateToFilterNewPumpEvents(for _: PumpManager) -> Date {
         Date().addingTimeInterval(-24 * 60 * 60)
@@ -1530,9 +2038,18 @@ extension UntetheredWatchManager: PumpManagerDelegate {
     var automatedTreatmentState: AutomatedTreatmentState? { nil }
 
     func pumpManager(_ manager: PumpManager, didUpdate status: PumpManagerStatus, oldStatus _: PumpManagerStatus) {
-        guard isSessionPump(manager as AnyObject) else { return }
-        updateBolusState(status)
-        refresh()
+        // LoopKit#696: delegates are called from any context now, no longer on the delegate queue (main)
+        Self.onMainSoon {
+            guard self.isSessionPump(manager as AnyObject) else { return }
+            self.updateBolusState(status)
+            self.refresh()
+        }
+    }
+
+    /// LoopKit#696: device managers call their delegates from any context now; what was on main before stays there.
+    /// Not `onMain`: that one runs its body at once and returns its value, for main-actor callers.
+    static func onMainSoon(_ work: @escaping () -> Void) {
+        if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
     }
 
     func deviceManager(
@@ -1556,6 +2073,12 @@ extension UntetheredWatchManager: PumpManagerDelegate {
             Task { await WatchLogger.shared.log(look ? "⌚️ Device (look): \(message)" : "⌚️ Device: \(message)", force: look) }
         }
         DispatchQueue.main.async { self.noteSensorPairingEvent(message) }
+        // c346: a session pod manager whose Bluetooth says "unsupported" (OmnipodKit's c322 line) won't become ready
+        // while an older manager lives: the takeover searches again with a fresh one now, not after 30 s
+        if message.hasSuffix("] Bluetooth unsupported"), manager is PumpManager, isSessionPump(manager as AnyObject) {
+            let at = Date()
+            DispatchQueue.main.async { self.sessionPumpBluetoothUnsupportedAt = at }
+        }
         // the sensor's link is up: the wake's 10 s of Bluetooth start now (G7SensorKit's G7WatchAcquisition says so
         // only in its log, as the app's own G7 reader has its own copy)
         if message.hasPrefix("[g7-watch] link up") {
@@ -1621,7 +2144,12 @@ extension UntetheredWatchManager: PumpManagerDelegate {
     // MARK: Alerts
 
     /// A scheduled alert (the G7 schedules its session-end warnings days ahead) shows from when it is due.
-    func issueAlert(_ alert: LoopKit.Alert) {
+    /// LoopKit#696: the kits issue alerts from their own Tasks now; the store and the session state are main's.
+    func issueAlert(_ alert: LoopKit.Alert) async {
+        await MainActor.run { self.issueAlertOnMain(alert) }
+    }
+
+    private func issueAlertOnMain(_ alert: LoopKit.Alert) {
         // the fallback's look reads the pod's alerts too; they are the phone's to show
         guard pumpManager != nil || !isWitnessingPod else { return }
         let content = alert.foregroundContent ?? alert.backgroundContent
@@ -1667,7 +2195,11 @@ extension UntetheredWatchManager: PumpManagerDelegate {
         }
     }
 
-    func retractAlert(identifier: LoopKit.Alert.Identifier) {
+    func retractAlert(identifier: LoopKit.Alert.Identifier) async {
+        await MainActor.run { self.retractAlertOnMain(identifier: identifier) }
+    }
+
+    private func retractAlertOnMain(identifier: LoopKit.Alert.Identifier) {
         let id = identifier.managerIdentifier + "." + identifier.alertIdentifier
         store.update { $0.pendingPumpAlerts.removeAll { $0.id == id } }
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [Self.notificationID(id)])
@@ -1679,7 +2211,9 @@ extension UntetheredWatchManager: PumpManagerDelegate {
     static func notificationID(_ alertID: String) -> String { notificationPrefix + alertID }
 
     func doesIssuedAlertExist(identifier: LoopKit.Alert.Identifier) async throws -> Bool {
-        data.pendingPumpAlerts.contains { $0.id == identifier.managerIdentifier + "." + identifier.alertIdentifier }
+        await MainActor.run {
+            self.data.pendingPumpAlerts.contains { $0.id == identifier.managerIdentifier + "." + identifier.alertIdentifier }
+        }
     }
 
     func lookupAllUnretracted(managerIdentifier _: String) async throws -> [PersistedAlert] { [] }
@@ -1692,8 +2226,8 @@ extension UntetheredWatchManager: PumpManagerDelegate {
 // MARK: - CGM
 
 extension UntetheredWatchManager: CGMManagerDelegate {
-    func startDateToFilterNewData(for _: CGMManager) -> Date? {
-        sensorGlucose.map(\.dateString).max()
+    func startDateToFilterNewData(for _: CGMManager) async -> Date? {
+        await MainActor.run { self.sensorGlucose.map(\.dateString).max() }
     }
 
     /// The most a loop holds the app awake: a pod command, retries included, is done well within it.
@@ -2109,6 +2643,8 @@ extension UntetheredWatchManager: CGMManagerDelegate {
 
     /// Neither a reading nor a loop for this long: the watch's own sensor link isn't working.
     static let sensorStallLimit: TimeInterval = 20 * 60
+    /// c332: no reading of the watch's own, no loop and a failed pod try for this long: the watch hears neither device.
+    static let ownReadingAndPodStallLimit: TimeInterval = 15 * 60
 
     /// No reading and no loop: the pod check above stands back (the sensor is what's missing), but nothing else
     /// would end the session either, and the watch can't loop without readings. The phone takes the pump back,
@@ -2116,10 +2652,29 @@ extension UntetheredWatchManager: CGMManagerDelegate {
     func checkSensorStall(now: Date = Date()) {
         // the phone's reading first: with it the sensor isn't missing
         takePendingPhoneReading(now: now)
-        guard data.session.phase == .active,
-              let lastLoop = loopReference,
-              now.timeIntervalSince(lastLoop) > Self.sensorStallLimit
-        else { return }
+        guard data.session.phase == .active, let lastLoop = loopReference else { return }
+        // c332: neither the sensor nor the pod heard from the watch. The iPhone's readings kept the 20-minute check
+        // below from firing, as the sensor wasn't missing for them, and one pod try isn't the two of the pod check:
+        // 16 December, asleep with the watch on the wrist and the body between it and the pod and sensor, the watch
+        // lost both at 21:29, its one pod try failed at 21:41, and the pump went back to the iPhone at 22:00, half an
+        // hour without a loop. No reading of its own and no loop for 15 minutes, with a pod try failed since the last
+        // loop, hands back at the next wake. The watch keeps the pump until the iPhone's revoke arrives, and loops
+        // again if the sensor and the pod come back first.
+        if now.timeIntervalSince(lastLoop) > Self.ownReadingAndPodStallLimit,
+           now.timeIntervalSince(ownReadingAt ?? .distantPast) > Self.ownReadingAndPodStallLimit,
+           podLinkFailures.contains(where: { $0 > lastLoop })
+        {
+            if requestHandback(minutes: Int(now.timeIntervalSince(lastLoop) / 60), reason: .noReadings, now: now) {
+                Task {
+                    await WatchLogger.shared.log(
+                        "⌚️ Untethered: no reading of its own and no loop for \(Int(now.timeIntervalSince(lastLoop) / 60)) min, and the pod not reached since: handing back early",
+                        force: true
+                    )
+                }
+            }
+            return
+        }
+        guard now.timeIntervalSince(lastLoop) > Self.sensorStallLimit else { return }
         let newest = sensorGlucose.map(\.dateString).max()
         guard newest.map({ now.timeIntervalSince($0) > Self.sensorStallLimit }) ?? true else { return }
         requestHandback(minutes: Int(now.timeIntervalSince(lastLoop) / 60), reason: .noReadings, now: now)
@@ -2199,21 +2754,16 @@ extension UntetheredWatchManager: CGMManagerDelegate {
     static let cutPatternWindow: TimeInterval = 15 * 60
     /// Until the next reading's wake, about 5 minutes on: that wake tries the pod once more.
     static let cutPausePeriod: TimeInterval = 4 * 60
-    /// A force quit asked for this recently, in another run of Trio, and the cuts are back: it's the whole watch.
-    static let forceQuitAskedWithin: TimeInterval = 2 * 60 * 60
     /// Said again at most this often while it goes on.
     static let restartWatchRepeat: TimeInterval = 2 * 60 * 60
     static let restartWatchID = notificationPrefix + "restartWatch"
     static let forceQuitID = notificationPrefix + "forceQuit"
-    private static let forceQuitAskedAtKey = "untethered.forceQuitAskedAt"
-    private static let forceQuitAskedPIDKey = "untethered.forceQuitAskedPID"
 
     /// The pod's link cut from the watch's own side right after connecting, with Trio in the background: neither
-    /// OmnipodKit nor the pod ended it. Once it starts it stays for that run of Trio (18 November: 50 minutes, every
-    /// background link; a second watch: about 7 hours, through its session and every look after), and retrying only
-    /// repeats it. After `cutPatternCount` in a row the watch stops until the next reading and lets a look go. In a
-    /// session it asks for a force quit of Trio first: a new run that links again shows the state was that run's, cuts
-    /// in the new run show it's the watch's, and only then "Restart the Watch".
+    /// OmnipodKit nor the pod ended it. watchOS's block of the pod after too many long background connections
+    /// ("ThirdParty App Connection Limit exceeded", sysdiagnose of 10 December): it lasts through relaunches of Trio
+    /// and ends with a restart of the watch. After `cutPatternCount` in a row the watch stops until the next reading
+    /// and lets a look go; in a session the iPhone is asked to take the pump and a restart of the watch asked for.
     func noteBackgroundLinkCut(look: Bool = false, now: Date = Date()) {
         backgroundLinkCuts.append(now)
         backgroundLinkCuts.removeAll { now.timeIntervalSince($0) > Self.cutPatternWindow }
@@ -2242,69 +2792,33 @@ extension UntetheredWatchManager: CGMManagerDelegate {
             )
         }
         guard data.session.phase == .active else { return }
-        let defaults = UserDefaults.standard
-        let askedAt = defaults.object(forKey: Self.forceQuitAskedAtKey) as? Date
-        let askedPID = defaults.integer(forKey: Self.forceQuitAskedPIDKey)
-        if let askedAt, now.timeIntervalSince(askedAt) < Self.forceQuitAskedWithin, askedPID != 0, askedPID != pid {
-            // the force quit was done, and the new run is cut all the same: the watch's own state
-            defaults.removeObject(forKey: Self.forceQuitAskedAtKey)
-            defaults.removeObject(forKey: Self.forceQuitAskedPIDKey)
-            guard restartWatchNoticeAt.map({ now.timeIntervalSince($0) > Self.restartWatchRepeat }) ?? true else { return }
-            restartWatchNoticeAt = now
-            Task {
-                await WatchLogger.shared.log(
-                    "⌚️ Untethered: the cuts go on in a new run of Trio (pid \(pid); the force quit was asked in pid \(askedPID) at \(askedAt.formatted(date: .omitted, time: .standard))): the watch's state, asking for a restart of the watch",
-                    force: true
-                )
-            }
-            notify(
-                id: Self.restartWatchID,
-                title: String(localized: "Restart the Watch"),
-                body: String(
-                    localized: "Bluetooth on the watch keeps cutting the pod's link right after it connects, while Trio is in the background. A restart of the watch clears this: hold the side button, then Power Off, and turn it on again. Open Trio afterwards. Until then, opening Trio gets the pod through."
-                ),
-                asksForAction: true
-            )
-            return
-        }
-        // asked in this run already: once
-        if let askedAt, askedPID == pid, now.timeIntervalSince(askedAt) < Self.forceQuitAskedWithin { return }
-        defaults.set(now, forKey: Self.forceQuitAskedAtKey)
-        defaults.set(pid, forKey: Self.forceQuitAskedPIDKey)
-        forceQuitThroughLogged = false
-        Task { await WatchLogger.shared.log("⌚️ Untethered: asking for a force quit of Trio (pid \(pid))", force: true) }
+        // c306: watchOS's block, not Trio's run (sysdiagnose of 10 December: "ThirdParty App Connection Limit
+        // exceeded"; three relaunches of Trio didn't clear it, a restart of the watch did). The iPhone takes the pump
+        // now rather than after 15 minutes without a loop, and the notice asks for a restart.
+        let minutes = loopReference.map { Int(now.timeIntervalSince($0) / 60) } ?? 0
+        // c307 (Claude's review): the notice says whether the request went, and the request's own notice stays away
+        let asked = requestHandback(minutes: max(1, minutes), reason: .podStall, now: now, notifyUser: false)
+        guard restartWatchNoticeAt.map({ now.timeIntervalSince($0) > Self.restartWatchRepeat }) ?? true else { return }
+        restartWatchNoticeAt = now
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.forceQuitID])
+        Task { await WatchLogger.shared.log("⌚️ Untethered: watchOS blocks the pod's links (pid \(pid)): a restart of the watch asked for\(asked ? ", the iPhone asked to take the pump" : "")", force: true) }
+        let iPhone = asked
+            ? String(localized: "The iPhone has been asked to take the pump back.")
+            : String(localized: "Take the pump back on the iPhone.")
         notify(
-            id: Self.forceQuitID,
-            title: String(localized: "Force Quit Trio on the Watch"),
+            id: Self.restartWatchID,
+            title: String(localized: "Restart the Watch"),
             body: String(
-                localized: "Bluetooth on the watch keeps cutting the pod's link right after it connects, while Trio is in the background. Testing: take a sysdiagnose first if you can. Then open Trio, hold the side button until the power screen, then hold the Digital Crown until Trio closes. It starts again by itself. Until then, opening Trio gets the pod through."
+                localized: "watchOS is blocking Trio's link to the pod after too many long pod connections in the background. \(iPhone) A restart of the watch clears the block: hold the side button, then Power Off, and turn it on again. Then open Trio on the watch near the sensor until a reading shows, and start watch mode again. A force quit of Trio doesn't clear it."
             ),
             asksForAction: true
         )
     }
 
-    /// A pod link set up all the way: the cuts in a row end. The first in the background after a force quit was asked,
-    /// in a new run of Trio, says the state was the old run's.
+    /// A pod link set up all the way: the cuts in a row end.
     func noteBackgroundLinkThrough() {
         backgroundLinkCuts.removeAll()
         podCutPauseUntil = nil
-        guard WKApplication.shared().applicationState != .active, !forceQuitThroughLogged,
-              let askedAt = UserDefaults.standard.object(forKey: Self.forceQuitAskedAtKey) as? Date,
-              Date().timeIntervalSince(askedAt) < Self.forceQuitAskedWithin
-        else { return }
-        let askedPID = UserDefaults.standard.integer(forKey: Self.forceQuitAskedPIDKey)
-        let pid = Int(ProcessInfo.processInfo.processIdentifier)
-        guard askedPID != 0, askedPID != pid else { return }
-        forceQuitThroughLogged = true
-        UserDefaults.standard.removeObject(forKey: Self.forceQuitAskedAtKey)
-        UserDefaults.standard.removeObject(forKey: Self.forceQuitAskedPIDKey)
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.forceQuitID])
-        Task {
-            await WatchLogger.shared.log(
-                "⌚️ Untethered: a background pod link went through in a new run of Trio (pid \(pid); the force quit was asked in pid \(askedPID) at \(askedAt.formatted(date: .omitted, time: .standard))): the cuts belonged to the old run",
-                force: true
-            )
-        }
     }
 
     /// Trio came to the front after the early notice: the pod is tried at once, on the newest reading, or right after
@@ -2329,23 +2843,29 @@ extension UntetheredWatchManager: CGMManagerDelegate {
         )
     }
 
-    func cgmManager(_: CGMManager, hasNew readingResult: CGMReadingResult) {
-        // outside a session the link only stays warm; the phone reads the same sensor
-        guard isActive, case let .newData(samples) = readingResult, !samples.isEmpty else { return }
-        Self.trace("reading in: \(samples.count) sample(s), newest from \(samples.map(\.date).max()?.formatted(date: .omitted, time: .standard) ?? "-")")
-        sensorPairingDone()
-        if let newest = samples.filter({ !$0.wasUserEntered }).map(\.date).max() {
-            DispatchQueue.main.async {
-                if newest > (self.ownSessionReadingDate ?? .distantPast) { self.ownSessionReadingDate = newest }
+    func cgmManager(_ manager: CGMManager, hasNew readingResult: CGMReadingResult) async {
+        await MainActor.run {
+            // a value the sensor marks unreliable: shown greyed with a warning, never looped on
+            if isActive, let unsure = watchCGMUnreliableReading(manager) {
+                WatchState.shared.noteUnsureGlucose(mgdl: unsure.mgdl, date: unsure.date)
             }
+            // outside a session the link only stays warm; the phone reads the same sensor
+            guard isActive, case let .newData(samples) = readingResult, !samples.isEmpty else { return }
+            Self.trace("reading in: \(samples.count) sample(s), newest from \(samples.map(\.date).max()?.formatted(date: .omitted, time: .standard) ?? "-")")
+            sensorPairingDone()
+            if let newest = samples.filter({ !$0.wasUserEntered }).map(\.date).max() {
+                DispatchQueue.main.async {
+                    if newest > (self.ownSessionReadingDate ?? .distantPast) { self.ownSessionReadingDate = newest }
+                }
+            }
+            takeReadings(samples.filter { !$0.wasUserEntered }.map {
+                SessionReading(
+                    date: $0.date,
+                    mgdl: Int($0.quantity.doubleValue(for: .milligramsPerDeciliter)),
+                    direction: .untethered($0.trend)
+                )
+            })
         }
-        takeReadings(samples.filter { !$0.wasUserEntered }.map {
-            SessionReading(
-                date: $0.date,
-                mgdl: Int($0.quantity.doubleValue(for: .milligramsPerDeciliter)),
-                direction: .untethered($0.trend)
-            )
-        })
     }
 
     struct SessionReading {
@@ -2413,6 +2933,10 @@ extension UntetheredWatchManager: CGMManagerDelegate {
     static let prefetchAfterReadingWithin: TimeInterval = 11 * 60
     /// The newest reading the watch read from the sensor itself in this session, or the session's start.
     var ownReadingAt: Date? { UserDefaults.standard.object(forKey: Self.ownReadingAtKey) as? Date }
+    /// c384: the newest reading the watch read itself in watch mode, never a session's start or end: `ownReadingAt`
+    /// starts at those for the warning's count, and a start's sensor check took it for a reading.
+    static let realOwnReadingAtKey = "untethered.realOwnReadingAt"
+    var realOwnReadingAt: Date? { UserDefaults.standard.object(forKey: Self.realOwnReadingAtKey) as? Date }
     /// No reading of its own for this long while looping on the phone's: the watch's sensor link is broken, and
     /// without the phone there would be no readings at all.
     static let ownReadingWarnAfter: TimeInterval = 20 * 60
@@ -2421,6 +2945,7 @@ extension UntetheredWatchManager: CGMManagerDelegate {
     /// A reading from the sensor itself, also one a phone reading already stands for: the watch's link works.
     private func noteOwnReading(_ date: Date) {
         if date > (ownReadingAt ?? .distantPast) { UserDefaults.standard.set(date, forKey: Self.ownReadingAtKey) }
+        if date > (realOwnReadingAt ?? .distantPast) { UserDefaults.standard.set(date, forKey: Self.realOwnReadingAtKey) }
         guard readingsFromPhoneSince != nil else { return }
         readingsFromPhoneSince = nil
         Self.lastAlarm["ownSensor"] = nil
@@ -2503,6 +3028,8 @@ extension UntetheredWatchManager: CGMManagerDelegate {
         checkPodLink()
         readingArrivals.append(Date())
         if readingArrivals.count > 24 { readingArrivals.removeFirst(readingArrivals.count - 24) }
+        // c307 (Claude's review): during a session the session gets the readings, not WatchCGMHost (c303)
+        resendOwnershipAnswerIfUnconfirmed()
         Self.trace("reading handled, loop next")
         runLoop(.newGlucose)
     }
@@ -2517,8 +3044,10 @@ extension UntetheredWatchManager: CGMManagerDelegate {
 
     func cgmManagerWantsDeletion(_: CGMManager) {}
 
-    func cgmManagerDidUpdateState(_: CGMManager) {
-        saveCGMState()
+    func cgmManagerDidUpdateState(_: CGMManager) async {
+        await MainActor.run {
+            saveCGMState()
+        }
     }
 
     func credentialStoragePrefix(for _: CGMManager) -> String { "untethered" }
@@ -2565,8 +3094,29 @@ extension UntetheredWatchManager {
                 alarm("urgentLow", title: String(localized: "Urgent Low"), body: body, every: 5 * 60)
             } else if mgdl <= low {
                 alarm("low", title: String(localized: "Low Glucose"), body: body, every: 15 * 60)
-            } else if mgdl >= high {
+            } else if mgdl >= high,
+                      !Self.onMain({
+                          WatchAlarms.shared.checkStrongHigh(mgdl: mgdl, at: latest.dateString, direction: latest.direction, now: now)
+                      })
+            {
                 alarm("high", title: String(localized: "High Glucose"), body: body, every: 60 * 60)
+            }
+            // a steep rise with nothing entered (strong high alarm's setting): the reading an hour back, ±10 minutes
+            let hourAgo = now.addingTimeInterval(-60 * 60)
+            if let earlier = data.glucose
+                .filter({ abs($0.dateString.timeIntervalSince(hourAgo)) < 10 * 60 })
+                .min(by: { abs($0.dateString.timeIntervalSince(hourAgo)) < abs($1.dateString.timeIntervalSince(hourAgo)) }),
+                let earlierValue = earlier.glucose ?? earlier.sgv
+            {
+                let since = now.addingTimeInterval(-90 * 60)
+                let bolused = data.pumpHistory.contains {
+                    $0.type == .bolus && !($0.isSMB ?? false) && $0.timestamp >= since
+                }
+                let ate = data.carbs.contains { ($0.actualDate ?? $0.createdAt) >= since && $0.carbs > 0 }
+                if !bolused, !ate {
+                    let rise = mgdl - Double(earlierValue)
+                    Self.onMain { WatchAlarms.shared.checkDidYouBolus(rise: rise, nowMgDL: mgdl, now: now) }
+                }
             }
         }
         // two missed readings on the sensor's 5-minute grid
@@ -2617,12 +3167,18 @@ extension UntetheredWatchManager {
         // looping on the phone's readings hides a broken link of the watch's own: said after 20 minutes
         if readingsFromPhoneSince != nil, let own = ownReadingAt, now.timeIntervalSince(own) > Self.ownReadingWarnAfter {
             let minutes = Int(now.timeIntervalSince(own) / 60)
+            // c384: the reason, when it's the sensor refusing the watch: moving closer or reopening Trio doesn't help
+            let refused = data.lastError == Self.sensorRefusalMessage || Self.onMain { WatchCGMHost.shared.isPairingBroken }
             alarm(
                 "ownSensor",
                 title: String(localized: "Watch Not Reading the Sensor"),
-                body: String(
-                    localized: "The watch has had no sensor reading of its own for \(minutes) minutes and loops on the iPhone's. Without the iPhone it would have none: keep the watch near the sensor, or open Trio on the watch to reconnect."
-                ),
+                body: refused
+                    ? String(
+                        localized: "The watch has had no sensor reading of its own for \(minutes) minutes and loops on the iPhone's: the sensor refuses the watch's pairing. On the watch, forget the DXCM device in Settings › Bluetooth, then pair again in Trio."
+                    )
+                    : String(
+                        localized: "The watch has had no sensor reading of its own for \(minutes) minutes and loops on the iPhone's. Without the iPhone it would have none: keep the watch near the sensor, or open Trio on the watch to reconnect."
+                    ),
                 every: 30 * 60
             )
         }
@@ -2663,24 +3219,14 @@ extension UntetheredWatchManager {
     /// Booked after every new reading, and at the takeover: it sounds when nothing wakes the watch app any more, as
     /// when a lost Bluetooth callback leaves no connect standing; opening the app is what puts that right.
     func scheduleNoReadingsAlert(from lastReading: Date) {
+        // watch mode's own; the reader's, booked outside it, would sound beside it
+        Self.onMain { WatchAlarms.shared.cancelNoReadings() }
         notify(
             id: Self.noReadingsID,
             title: Self.noReadingsTitle,
             body: Self.noReadingsBody(minutes: Int(Self.noReadingsAfter / 60)),
-            after: Self.pastSnooze(lastReading.addingTimeInterval(Self.noReadingsAfter).timeIntervalSinceNow)
+            after: lastReading.addingTimeInterval(Self.noReadingsAfter).timeIntervalSinceNow
         )
-    }
-
-    /// A booked loop or sensor alarm that would sound during a snooze sounds as it ends instead, if still due then.
-    private static func pastSnooze(_ delay: TimeInterval) -> TimeInterval {
-        max(delay, WatchState.shared.snoozeUntilDate.timeIntervalSinceNow)
-    }
-
-    /// A snooze set or ended, on either device: the booked loop and sensor alarms move past it, or back.
-    func rebookAlarmsForSnooze() {
-        guard isActive else { return }
-        if !data.podEnded { scheduleNotLoopingAlert(from: loopReference ?? Date()) }
-        scheduleNoReadingsAlert(from: sensorGlucose.map(\.dateString).max() ?? Date())
     }
 
     static let notLoopingID = "untethered.loop"
@@ -2704,12 +3250,13 @@ extension UntetheredWatchManager {
     /// Booked 20 minutes ahead after every loop, and at the takeover, with its repeats 35 and 50 minutes ahead: they
     /// sound even when nothing wakes the watch app to check, or the app can't run at all. The next loop books them
     /// again; a hand-back or a pod ended on the watch takes them back.
+    /// c366: a glucose snooze never moves it or the sensor alarm (Dan's review, finding 3).
     func scheduleNotLoopingAlert(from lastLoop: Date) {
         notify(
             id: Self.notLoopingID,
             title: Self.notLoopingTitle,
             body: Self.notLoopingBody(minutes: Int(Self.notLoopingAfter / 60)),
-            after: Self.pastSnooze(lastLoop.addingTimeInterval(Self.notLoopingAfter).timeIntervalSinceNow)
+            after: lastLoop.addingTimeInterval(Self.notLoopingAfter).timeIntervalSinceNow
         )
         for (index, extra) in Self.notLoopingRepeats.enumerated() {
             let after = Self.notLoopingAfter + extra
@@ -2719,7 +3266,7 @@ extension UntetheredWatchManager {
                 id: Self.notLoopingID + ".again\(index + 1)",
                 title: Self.notLoopingTitle,
                 body: Self.notLoopingBody(minutes: Int(after / 60)),
-                after: Self.pastSnooze(lastLoop.addingTimeInterval(after).timeIntervalSinceNow)
+                after: lastLoop.addingTimeInterval(after).timeIntervalSinceNow
             )
         }
     }
@@ -2753,8 +3300,10 @@ extension UntetheredWatchManager {
     private func alarm(_ kind: String, title: String, body: String, every interval: TimeInterval) {
         guard (Self.lastAlarm[kind] ?? .distantPast).addingTimeInterval(interval) < Date() else { return }
         guard kind != "urgentLow" || Self.urgentLowPausedUntil <= Date() else { return }
-        // as on the phone: a snooze, set on either, silences all but urgent low
-        guard kind == "urgentLow" || WatchState.shared.snoozeUntilDate <= Date() else { return }
+        // as on the phone: a snooze, set on either, silences the glucose alarms but urgent low. c366 (Dan's review,
+        // 22 December, finding 3): never the sensor alarms nor Not Looping, which say nothing is looping or reading.
+        let neverSnoozed: Set<String> = ["urgentLow", "sensor", "ownSensor", "loop"]
+        guard neverSnoozed.contains(kind) || WatchState.shared.snoozeUntilDate <= Date() else { return }
         Self.lastAlarm[kind] = Date()
         notify(id: Self.notificationPrefix + kind, title: title, body: body)
         // felt at once while the app runs, as the watch's G7 reader alerts; the notification may wait for the screen
@@ -2839,6 +3388,7 @@ extension UntetheredWatchManager {
             )
         }
         func updateComplication() {
+            state.saveComplicationSnapshotFromWatchMode()
             UntetheredComplicationStore.update(
                 from: state,
                 isMmol: units != .mgdL,
@@ -2912,13 +3462,19 @@ extension UntetheredWatchManager {
                 WatchTreatmentMarker(
                     id: event.id,
                     date: event.timestamp,
-                    kind: event.type == .smb || event.isSMB == true ? .smb : .bolus
+                    kind: event.type == .smb || event.isSMB == true ? .smb : .bolus,
+                    amount: event.amount.map { NSDecimalNumber(decimal: $0).doubleValue }
                 )
             }
         let carbs = data.carbs.filter { ($0.actualDate ?? $0.createdAt) >= dayAgo && !($0.isFPU ?? false) && $0.carbs > 0 }
             .map { entry in
                 let date = entry.actualDate ?? entry.createdAt
-                return WatchTreatmentMarker(id: entry.id ?? "\(date.timeIntervalSince1970)", date: date, kind: .carbs)
+                return WatchTreatmentMarker(
+                    id: entry.id ?? "\(date.timeIntervalSince1970)",
+                    date: date,
+                    kind: .carbs,
+                    amount: NSDecimalNumber(decimal: entry.carbs).doubleValue
+                )
             }
         state.treatmentMarkers = boluses + carbs
         state.showSyncingAnimation = false
@@ -3237,6 +3793,14 @@ extension UntetheredWatchManager {
         Task { await WatchLogger.shared.log("⌚️ Urgent low: paused, the next alarm waits \(minutes) min", force: true) }
     }
 
+    /// The strong high alarm's Got it (`WatchAlarms.checkStrongHigh`): the taps stop, the alarm waits an hour.
+    static func pauseStrongHigh(minutes: Int) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        WatchAlarms.strongHighPausedUntil = Date().addingTimeInterval(TimeInterval(minutes) * 60)
+        tapRun += 1
+        Task { await WatchLogger.shared.log("⌚️ Strong high: Got it, paused for \(minutes) min", force: true) }
+    }
+
     static func playAlarmTaps(_ kind: String) {
         let device = WKInterfaceDevice.current()
         let run = tapRun
@@ -3253,11 +3817,39 @@ extension UntetheredWatchManager {
                     }
                 }
             }
+        case "strongHigh":
+            // firm, like urgent low but two taps a burst: four bursts, about 12 s, or until Trio is in front or Got it
+            for burst in 0 ..< 4 {
+                for tap in 0 ..< 2 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Double(burst) * 3.6 + Double(tap) * 0.6) {
+                        guard run == tapRun else { return }
+                        guard burst == 0 || WKApplication.shared().applicationState != .active else { return }
+                        device.play(.failure)
+                    }
+                }
+            }
         case "high":
             device.play(.notification)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { device.play(.notification) }
         default:
             device.play(.failure)
         }
+    }
+
+    /// c365: the phone hasn't taken the watch's records for this long, though it may count as reachable.
+    static let phoneBehindAfter: TimeInterval = 10 * 60
+
+    /// The oldest record the phone hasn't confirmed has waited `phoneBehindAfter` (logged once per stretch).
+    @MainActor func phoneBehindOnRecords(now: Date = Date()) -> Bool {
+        let oldest = store.data.pending.values.flatMap(\.values).map(\.date).min()
+        let behind = oldest.map { now.timeIntervalSince($0) >= Self.phoneBehindAfter } ?? false
+        if behind != phoneBehindLogged {
+            phoneBehindLogged = behind
+            let line = behind
+                ? "⌚️ Nightscout: the iPhone hasn't taken the records for \(Int(Self.phoneBehindAfter / 60)) min; the watch uploads too"
+                : "⌚️ Nightscout: the iPhone takes the records again"
+            Task { await WatchLogger.shared.log(line, force: true) }
+        }
+        return behind
     }
 }

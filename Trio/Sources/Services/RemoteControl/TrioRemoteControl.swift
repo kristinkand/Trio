@@ -72,8 +72,30 @@ class TrioRemoteControl: Injectable {
     }
 
     /// Rejection message for a command sent `timeDifference` seconds ago, or nil when it is within the window.
-    static func timestampRejection(timeDifference: TimeInterval) -> String? {
+    /// The watch holds the pump and LoopFollow's command also went straight to it, which answers the sender itself.
+    static func watchGetsOwnCopy(of type: CommandType) -> Bool {
+        !UntetheredGate.state.session.isIdle && type.reachesWatchInWatchMode
+            && !(UserDefaults.standard.string(forKey: BaseWatchManager.watchPushTokenKey) ?? "").isEmpty
+    }
+
+    /// c380: the wait for the watch's answer ran out. With its own copy the watch may well have done it and answered the
+    /// sender already (25 December, fourth tester: the override started on the watch from its own push 1 s after
+    /// sending and its answer went out, and 75 s later this iPhone, out of the watch's reach, said "No answer").
+    static func noWatchAnswerMessage(watchHadOwnCopy: Bool) -> String {
+        watchHadOwnCopy
+            ? "The Apple Watch didn't answer this iPhone in time. It may also have got the command directly and answered you itself: if its answer came, it's done. Otherwise it may still carry this out within 10 minutes of sending: check before sending again."
+            : "No answer from the Apple Watch yet. It may still carry this out within 10 minutes of sending: check before sending again."
+    }
+
+    /// `watchHadOwnCopy`: the watch holds the pump and gets LoopFollow's commands straight (c378, 24 December: a 1 U
+    /// bolus the watch gave from its own copy at once, and this phone's copy, 15 minutes late, answered only
+    /// "rejected", as if nothing had been given).
+    static func timestampRejection(timeDifference: TimeInterval, watchHadOwnCopy: Bool = false) -> String? {
         if timeDifference > timeWindow {
+            if watchHadOwnCopy {
+                let minutes = max(1, Int((timeDifference / 60).rounded()))
+                return "This iPhone got the command \(minutes) min late, and didn't carry it out. The Apple Watch may have had its own copy: check LoopFollow's treatments before sending it again."
+            }
             return "Command rejected: the message is too old (sent \(Int(timeDifference)) seconds ago)."
         }
         if timeDifference < -futureTolerance {
@@ -129,7 +151,8 @@ class TrioRemoteControl: Injectable {
         let currentTime = Date().timeIntervalSince1970
         let timeDifference = currentTime - commandPayload.timestamp
 
-        if let rejection = Self.timestampRejection(timeDifference: timeDifference) {
+        let watchHadOwnCopy = Self.watchGetsOwnCopy(of: commandPayload.commandType)
+        if let rejection = Self.timestampRejection(timeDifference: timeDifference, watchHadOwnCopy: watchHadOwnCopy) {
             await logError(
                 rejection,
                 payload: commandPayload,
@@ -151,9 +174,14 @@ class TrioRemoteControl: Injectable {
                  .tempTarget,
                  .cancelTempTarget:
                 await forwardAdjustmentToWatch(commandPayload)
+            case .editMeal,
+                 .deleteMeal:
+                // c343: on the watch, which has the meals the loop counts (second tester, 19 December: an edit
+                // and a delete from LoopFollow refused here)
+                await forwardMealChangeToWatch(commandPayload)
             default:
                 await logError(
-                    "Command rejected: the Apple Watch is running the loop (watch mode). Boluses, meals, overrides and temp targets reach it; this command doesn't.",
+                    "Command rejected: the Apple Watch is running the loop (watch mode). Boluses, meals and their changes, overrides and temp targets reach it; this command doesn't.",
                     payload: commandPayload
                 )
             }
@@ -258,10 +286,11 @@ extension TrioRemoteControl {
             protein: payload.commandType == .meal ? protein : nil,
             carbsDate: payload.scheduledTime.map { Date(timeIntervalSince1970: $0) }
         )
+        let order = WatchAnswerOrder()
         let answer = await manager.forwardRemoteTreatment(treatment) { [weak self] late in
-            Task { await self?.reportWatchAnswer(late, payload: payload, late: true) }
+            Task { await self?.reportLateWatchAnswer(late, payload: payload, order: order) }
         }
-        await reportWatchAnswer(answer, payload: payload, late: false)
+        await reportFirstWatchAnswer(answer, payload: payload, order: order)
     }
 
     /// An override or temp target while the watch has the pump: started or cancelled on the watch's own loop, which the
@@ -301,17 +330,66 @@ extension TrioRemoteControl {
             sentAt: Date(timeIntervalSince1970: payload.timestamp),
             action: action
         )
-        let answer = await manager.forwardRemoteAdjustment(adjustment) { [weak self] late in
-            Task { await self?.reportWatchAnswer(late, payload: payload, late: true) }
+        await sendAdjustmentToWatch(adjustment, payload: payload)
+    }
+
+    /// Passes an adjustment to the watch and reports its answer; `meal` for a meal change: the id LoopFollow follows
+    /// and the result it shows when the watch has done it.
+    func sendAdjustmentToWatch(
+        _ adjustment: UntetheredRemoteAdjustment,
+        payload: CommandPayload,
+        meal: (id: String, result: RemoteCommandAck.Result)? = nil
+    ) async {
+        guard let manager = TrioApp.resolver.resolve(UntetheredPhoneManager.self) else {
+            await logError("Command rejected: the Apple Watch is running the loop and can't be reached.", payload: payload)
+            return
         }
-        await reportWatchAnswer(answer, payload: payload, late: false)
+        let order = WatchAnswerOrder()
+        let answer = await manager.forwardRemoteAdjustment(adjustment) { [weak self] late in
+            Task { await self?.reportLateWatchAnswer(late, payload: payload, order: order, meal: meal) }
+        }
+        await reportFirstWatchAnswer(answer, payload: payload, order: order, meal: meal)
+    }
+
+    /// c325: the wait's own answer. A "no answer" is left out once the watch's late answer has come: on 14 December
+    /// (third tester) the watch's answer reached the phone 1 s after the 25 s wait, and "processed (late answer)" and
+    /// "No answer from the Apple Watch yet" went out in the same second, so LoopFollow showed the second, the carbs
+    /// were sent again, and logged twice.
+    private func reportFirstWatchAnswer(
+        _ answer: UntetheredPhoneManager.RemoteTreatmentAnswer,
+        payload: CommandPayload,
+        order: WatchAnswerOrder,
+        meal: (id: String, result: RemoteCommandAck.Result)? = nil
+    ) async {
+        if case .noAnswer = answer, await order.lateAnswerCame {
+            debug(.remote, "Remote command: the watch's answer came just after the wait, no \"no answer\" sent")
+        } else {
+            await reportWatchAnswer(answer, payload: payload, late: false, meal: meal)
+        }
+        await order.firstReported()
+    }
+
+    /// The watch's answer after the wait: always after the wait's own answer went out, so it is the last one the
+    /// sender sees.
+    private func reportLateWatchAnswer(
+        _ answer: UntetheredPhoneManager.RemoteTreatmentAnswer,
+        payload: CommandPayload,
+        order: WatchAnswerOrder,
+        meal: (id: String, result: RemoteCommandAck.Result)? = nil
+    ) async {
+        await order.lateArrived()
+        await order.untilFirstReported()
+        await reportWatchAnswer(answer, payload: payload, late: true, meal: meal)
     }
 
     private func reportWatchAnswer(
         _ answer: UntetheredPhoneManager.RemoteTreatmentAnswer,
         payload: CommandPayload,
-        late: Bool
+        late: Bool,
+        meal: (id: String, result: RemoteCommandAck.Result)? = nil
     ) async {
+        let doneAck = meal.map { RemoteCommandAck(commandId: payload.commandId, mealId: $0.id, result: $0.result) }
+        let refusedAck = meal.map { RemoteCommandAck(commandId: payload.commandId, mealId: $0.id, result: .rejected) }
         switch answer {
         case .delivered(""):
             // the copy sent straight to the watch came first, and the watch answered the sender itself
@@ -320,17 +398,46 @@ extension TrioRemoteControl {
             await logSuccess(
                 "Remote command processed on the Apple Watch\(late ? " (late answer)" : ""). \(payload.humanReadableDescription())",
                 payload: payload,
-                customNotificationMessage: message
+                customNotificationMessage: message,
+                ack: doneAck
             )
         case let .refused(message):
-            await logError(message, payload: payload)
+            await logError(message, payload: payload, ack: refusedAck)
+        case let .notSent(message):
+            // c370: only for commands from the iPhone's screens; kept for completeness
+            await logError(message, payload: payload, ack: refusedAck)
         case .noAnswer:
+            // c386: with its own copy the watch answers the sender itself, and LoopFollow says so when no answer
+            // comes at all ("No Confirmation From Trio", after 60 s). A failure from here would only contradict it:
+            // on 26 December (fourth tester) 9 of 26 commands were done and answered by the watch, and this iPhone
+            // still sent "Command Failed" for each
+            if Self.watchGetsOwnCopy(of: payload.commandType) {
+                info(.remote, "No answer from the Apple Watch to this iPhone in time; it had its own copy and answers the sender itself")
+                return
+            }
             // not a failure: the watch may still get it, and acts on it until the command is 10 minutes old
-            await logError(
-                "No answer from the Apple Watch yet. It may still carry this out within 10 minutes of sending: check before sending again.",
-                payload: payload
-            )
+            await logError(Self.noWatchAnswerMessage(watchHadOwnCopy: false), payload: payload)
         }
+    }
+}
+
+/// c325: one remote command passed to the watch: whether its late answer came, and the wait's own answer sent first.
+actor WatchAnswerOrder {
+    private(set) var lateAnswerCame = false
+    private var firstDone = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func lateArrived() { lateAnswerCame = true }
+
+    func firstReported() {
+        firstDone = true
+        waiting.forEach { $0.resume() }
+        waiting.removeAll()
+    }
+
+    func untilFirstReported() async {
+        if firstDone { return }
+        await withCheckedContinuation { waiting.append($0) }
     }
 }
 
@@ -410,6 +517,29 @@ extension TrioRemoteControl.CommandType {
              .switchProfile:
             return true
         default:
+            return false
+        }
+    }
+}
+
+extension TrioRemoteControl.CommandType {
+    /// The commands the watch takes while it runs the loop (watch mode); the rest are refused then.
+    var reachesWatchInWatchMode: Bool {
+        switch self {
+        case .bolus,
+             .cancelOverride,
+             .cancelTempTarget,
+             .deleteMeal,
+             .editMeal,
+             .meal,
+             .startOverride,
+             .tempTarget:
+            return true
+        case .deleteProfile,
+             .saveProfile,
+             .saveScheduledSwitches,
+             .switchProfile,
+             .unknown:
             return false
         }
     }

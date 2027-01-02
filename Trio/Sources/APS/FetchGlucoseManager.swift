@@ -17,7 +17,7 @@ protocol FetchGlucoseManager: SourceInfoProvider {
     func reportCGMSensorObservation(_ observation: CGMSensorObservation)
     func startCGMSensorSession(startedAt: Date)
     /// Recomputes `smoothedGlucose` for the last day's readings.
-    func exponentialSmoothingGlucose(context: NSManagedObjectContext) async
+    func applyGlucoseSmoothing(context: NSManagedObjectContext) async
     var glucoseSource: GlucoseSource? { get }
     var cgmManager: CGMManagerUI? { get }
     var cgmGlucoseSourceType: CGMType { get set }
@@ -25,6 +25,7 @@ protocol FetchGlucoseManager: SourceInfoProvider {
     var settingsManager: SettingsManager! { get }
     var shouldSyncToRemoteService: Bool { get }
     var cgmDisplayState: CurrentValueSubject<CgmDisplayState?, Never> { get }
+    var xDrip4iOSCGMState: CurrentValueSubject<XDrip4iOSCGMState?, Never> { get }
     var cgmProgressHighlight: CurrentValueSubject<DeviceLifecycleProgress?, Never> { get }
     /// Routes CGMManager-issued alerts (sensor failure, signal loss, expiry,
     /// etc.) into the unified `TrioAlertManager` pipeline. Read by
@@ -161,6 +162,7 @@ final class BaseFetchGlucoseManager: FetchGlucoseManager, Injectable {
     }
 
     let cgmDisplayState = CurrentValueSubject<CgmDisplayState?, Never>(nil)
+    let xDrip4iOSCGMState = CurrentValueSubject<XDrip4iOSCGMState?, Never>(nil)
     let cgmProgressHighlight = CurrentValueSubject<DeviceLifecycleProgress?, Never>(nil)
     private var cgmStatusSubscriptions = Set<AnyCancellable>()
 
@@ -168,6 +170,13 @@ final class BaseFetchGlucoseManager: FetchGlucoseManager, Injectable {
         didSet {
             // Drop prior subscriptions so source swaps don't dupe emissions.
             cgmStatusSubscriptions.removeAll()
+            let appGroupSource = glucoseSource as? AppGroupSource
+            // Clear bridge metadata immediately when switching away from the app group.
+            xDrip4iOSCGMState.value = appGroupSource?.xDrip4iOSCGMState.value
+            appGroupSource?.xDrip4iOSCGMState
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] state in self?.xDrip4iOSCGMState.value = state }
+                .store(in: &cgmStatusSubscriptions)
             cgmDisplayState.value = glucoseSource?.cgmDisplayState.value
             cgmProgressHighlight.value = glucoseSource?.cgmProgressHighlight.value
             guard let glucoseSource else { return }
@@ -362,8 +371,8 @@ final class BaseFetchGlucoseManager: FetchGlucoseManager, Injectable {
 
         if settingsManager.settings.smoothGlucose {
             let smoothingContext = CoreDataStack.shared.newTaskContext()
-            smoothingContext.name = "exponentialSmoothingGlucose"
-            await exponentialSmoothingGlucose(context: smoothingContext)
+            smoothingContext.name = "smoothingGlucose"
+            await applyGlucoseSmoothing(context: smoothingContext)
         }
 
         // Push the fresh reading schedule so the pump can align its BLE heartbeat
@@ -405,24 +414,6 @@ final class BaseFetchGlucoseManager: FetchGlucoseManager, Injectable {
     }
 }
 
-extension FetchGlucoseManager {
-    /// Dispatches given `functionToInvoke` to the CGM manager's queue (if any).
-    func performOnCGMManagerQueue(_ functionToInvoke: @escaping () -> Void) {
-        // If a CGM manager exists and it defines a delegate queue, use it
-        if let cgmManager = self.cgmManager,
-           let managerQueue = cgmManager.delegateQueue
-        {
-            managerQueue.async {
-                functionToInvoke()
-            }
-        } else {
-            // If there's no cgmManager or no queue, just run the block immediately
-            // This possibly executes `functionToInvoke` on main thread
-            functionToInvoke()
-        }
-    }
-}
-
 extension CGMManager {
     typealias RawValue = [String: Any]
 
@@ -448,9 +439,9 @@ extension BaseFetchGlucoseManager: SettingsObserver {
 
             self.glucoseStoreAndHeartLock.wait()
             Task {
-                let context = CoreDataStack.shared.newTaskContext()
-                context.name = "exponentialSmoothingGlucose"
-                await self.exponentialSmoothingGlucose(context: context)
+                let smoothingContext = CoreDataStack.shared.newTaskContext()
+                smoothingContext.name = "smoothingGlucose"
+                await self.applyGlucoseSmoothing(context: smoothingContext)
                 self.glucoseStoreAndHeartLock.signal()
             }
         }
@@ -459,8 +450,8 @@ extension BaseFetchGlucoseManager: SettingsObserver {
 
 extension BaseFetchGlucoseManager {
     func fetchGlucose(context: NSManagedObjectContext) async throws -> [NSManagedObjectID] {
-        // Compound predicate: time window + non-manual + valid date
-        let timePredicate = NSPredicate.predicateForOneDayAgoInMinutes
+        // 34 h (24 h + 10 h maximum DIA), the history AndroidAPS feeds its smoother.
+        let timePredicate = NSPredicate.predicateForThirtyFourHoursAgo
         let manualPredicate = NSPredicate.cgmGlucose
         let datePredicate = NSPredicate(format: "date != nil")
 
@@ -473,15 +464,12 @@ extension BaseFetchGlucoseManager {
         let results = try await CoreDataStack.shared.fetchEntitiesAsync(
             ofType: GlucoseStored.self,
             onContext: context,
-            // Predicate must cover at least the full glucose horizon used by downstream algorithm consumers.
-            // If autosens / oref / smoothing logic ever starts looking back further (e.g. 36h),
-            // this fetch window must be expanded accordingly.
-            // Fetch descending (newest first) so the limit always keeps the most recent 350 readings.
-            // Reversed before return so callers receive oldest-first (chronological) order.
+            // Newest first so the cap keeps the most recent; reversed below. 500 covers 34 h at 5-min spacing
+            // (408 readings); a 1-min CGM gets its newest 8 h.
             predicate: compoundPredicate,
             key: "date",
             ascending: false,
-            fetchLimit: 350
+            fetchLimit: 500
         )
 
         guard let glucoseArray = results as? [GlucoseStored] else {
@@ -491,30 +479,19 @@ extension BaseFetchGlucoseManager {
         return Array(glucoseArray.map(\.objectID).reversed())
     }
 
-    /// CoreData-friendly AAPS exponential smoothing + storage.
-    /// - Important: Only stores `smoothedGlucose`. UI/alerts should still use `glucose`.
-    ///
-    func exponentialSmoothingGlucose(context: NSManagedObjectContext) async {
+    /// Writes the UKF's values to `smoothedGlucose` and logs them beside the exponential smoother's for
+    /// comparison. UI and alerts keep using `glucose`.
+    func applyGlucoseSmoothing(context: NSManagedObjectContext) async {
         let startTime = Date()
-
         do {
-            // get objectIDs
             let objectIDs = try await fetchGlucose(context: context)
 
             try await context.perform {
-                // Load managed objects from object IDs
-                // Filtering (isManual, date) already done at DB level in fetchGlucose
                 let glucoseReadings = objectIDs.compactMap {
                     context.object(with: $0) as? GlucoseStored
                 }
-
                 guard !glucoseReadings.isEmpty else { return }
-
-                let smoothed = GlucoseSmoothing.smoothed(glucoseReadings.map { (date: $0.date, glucose: Int($0.glucose)) })
-                for (object, value) in zip(glucoseReadings, smoothed) {
-                    if let value { object.smoothedGlucose = value as NSDecimalNumber }
-                }
-
+                Self.applySmoothingAndStore(glucoseReadings: glucoseReadings)
                 try context.save()
             }
 
@@ -523,6 +500,132 @@ extension BaseFetchGlucoseManager {
         } catch {
             warning(.cgm, "Glucose smoothing failed", error: error)
         }
+    }
+
+    /// The UKF keeps learned state across cycles (as AAPS does), so one shared instance, serialised by
+    /// `smootherLock` and saved under `ukfStateKey` so it survives a restart.
+    private static let smootherLock = NSLock()
+    private static let ukfStateKey = "adaptiveSmoothing.ukfPersistedState"
+    /// Set from the CGM sensor-start path; the next pass resets learning, as AAPS does on SENSOR_CHANGE.
+    private static var pendingSensorChange = false
+    private static var didRestoreUkfState = false
+    private static var sharedSmoother = makeSharedSmoother()
+
+    private static func makeSharedSmoother() -> UnscentedKalmanFilter {
+        UnscentedKalmanFilter(sensorChangedSinceLastCall: {
+            let changed = pendingSensorChange
+            pendingSensorChange = false
+            return changed
+        })
+    }
+
+    static func notifySensorChange() {
+        smootherLock.lock()
+        pendingSensorChange = true
+        smootherLock.unlock()
+    }
+
+    /// c373: continues from what the untethered watch's smoother learned during watch mode, as the watch's started
+    /// from the phone's (the grant). Saved too, so a restart keeps it.
+    static func adoptSmoothingState(_ state: UnscentedKalmanFilter.PersistedState) {
+        smootherLock.lock()
+        defer { smootherLock.unlock() }
+        sharedSmoother.restore(state)
+        didRestoreUkfState = true
+        if let encoded = try? JSONEncoder().encode(sharedSmoother.persistedState) {
+            UserDefaults.standard.set(encoded, forKey: ukfStateKey)
+        }
+    }
+
+    /// Clean-start smoother with no persisted state, for test isolation.
+    static func resetSharedSmoother() {
+        smootherLock.lock()
+        sharedSmoother = makeSharedSmoother()
+        pendingSensorChange = false
+        didRestoreUkfState = true
+        UserDefaults.standard.removeObject(forKey: ukfStateKey)
+        smootherLock.unlock()
+    }
+
+    /// `data` is oldest-first. Runs on the context queue; static to avoid capturing self.
+    static func applySmoothingAndStore(glucoseReadings data: [GlucoseStored]) {
+        let exponential = ExponentialSmoother.smooth(values: data.map { Int($0.glucose) }, dates: data.map(\.date))
+        let ukf = ukfSmoothed(data)
+
+        for (stored, value) in zip(data, ukf.values) {
+            // A 38 holds no smoothed value, clearing one an earlier build wrote, so oref reads the raw error value
+            if stored.glucose == 38 {
+                stored.smoothedGlucose = nil
+                continue
+            }
+            guard let value else { continue }
+            stored.smoothedGlucose = value as NSDecimalNumber
+        }
+
+        func describe(_ values: [Decimal?]) -> String {
+            guard let now = values.last ?? nil else { return "nil" }
+            let previous = values.count > 1 ? values[values.count - 2] : nil
+            return "\(now)" + (previous.map { " (delta \(now - $0))" } ?? "")
+        }
+        debug(
+            .cgm,
+            "Smoothing in mg/dL (ukf feeds oref): raw=\(data.last.map { Int($0.glucose) } ?? 0) " +
+                "exponential=\(describe(exponential)) ukf=\(describe(ukf.values)) " +
+                "ukfWindow=\(ukf.windowCount) points learnedR=\(String(format: "%.1f", ukf.learnedR)) (mg/dL)²" +
+                (ukf.didReset ? " ukfLearningReset" : "")
+        )
+    }
+
+    /// UKF values aligned with `data` (oldest-first): nil for rows before the newest gap of 12 min or
+    /// more or the newest 38, floored raw while fewer than 4 readings follow it (as the exponential
+    /// smoother does).
+    private static func ukfSmoothed(_ data: [GlucoseStored])
+        -> (values: [Decimal?], windowCount: Int, learnedR: Double, didReset: Bool)
+    {
+        let minimumSmoothedGlucose: Decimal = 39
+        let timestamps = data.map { $0.date.map { Int64($0.timeIntervalSince1970 * 1000) } }
+        let newestFirst = zip(data, timestamps).reversed().compactMap { stored, ts in
+            ts.map { InMemoryGlucoseValue(timestamp: $0, value: Double(stored.glucose)) }
+        }
+        let window = GlucoseBucketing.recentWindow(newestFirst)
+        var values = [Decimal?](repeating: nil, count: data.count)
+
+        smootherLock.lock()
+        defer { smootherLock.unlock() }
+        if !didRestoreUkfState {
+            if let saved = UserDefaults.standard.data(forKey: ukfStateKey),
+               let state = try? JSONDecoder().decode(UnscentedKalmanFilter.PersistedState.self, from: saved)
+            {
+                sharedSmoother.restore(state)
+            }
+            didRestoreUkfState = true
+        }
+
+        // A merge keeps the newest timestamp, so absorbed rows sit up to 2 min before the oldest point.
+        guard let oldest = window.last?.timestamp else {
+            return (values, 0, sharedSmoother.persistedState.learnedR, false)
+        }
+        let cutoff = oldest - 2 * 60000
+        let rows = data.indices.filter { (timestamps[$0] ?? .min) >= cutoff && data[$0].glucose > 38 }
+
+        // Count stored readings, as the exponential smoother does, not merged points.
+        guard rows.count >= 4 else {
+            for i in rows { values[i] = max(Decimal(Int(data[i].glucose)), minimumSmoothedGlucose) }
+            return (values, window.count, sharedSmoother.persistedState.learnedR, false)
+        }
+
+        let sessionBefore = sharedSmoother.persistedState.sensorSessionId
+        let grid = sharedSmoother.smooth(window)
+        let state = sharedSmoother.persistedState
+        if let encoded = try? JSONEncoder().encode(state) {
+            UserDefaults.standard.set(encoded, forKey: ukfStateKey)
+        }
+
+        for i in rows {
+            guard let ts = timestamps[i], let s = GlucoseBucketing.interpolatedSmoothed(at: ts, grid: grid) else { continue }
+            values[i] = max(Decimal(s).rounded(toPlaces: 0), minimumSmoothedGlucose)
+        }
+        return (values, window.count, state.learnedR, state.sensorSessionId != sessionBefore)
     }
 }
 

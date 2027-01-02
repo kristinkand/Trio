@@ -139,8 +139,10 @@ enum UntetheredNightscout {
 
     /// The session's boluses, SMBs, temp basals and carbs from `since`, as the phone uploads them
     /// (`PumpHistoryStorage.getPumpHistoryNotYetUploadedToNightscout`, `CarbsStorage.getCarbsNotYetUploadedToNightscout`):
-    /// the same `created_at` and `eventType`. Nightscout keeps one treatment per `created_at` and `eventType`, so the
-    /// phone's upload of the same doses after the hand-back replaces these instead of adding to them.
+    /// the same `created_at`, `eventType` and `id`. Nightscout keeps one treatment per `created_at`, `eventType` and
+    /// Trio's `id`, so the phone's upload of the same doses replaces these instead of adding to them. c367: the `id` is
+    /// the pod's sync identifier on both devices; before, the phone used IDs of its own and each dose showed twice
+    /// (fourth tester, 20 December).
     /// The phone's session entry (`NightscoutManager.uploadUntetheredSession`), for followers to show untethered mode.
     static let sessionEventType = "Untethered Watch"
 
@@ -217,14 +219,24 @@ enum UntetheredNightscout {
     /// One loop as a device status, as the phone uploads a loop synced from the watch
     /// (`NightscoutManager.uploadDeterminationHistory`): the suggestion at its time, the enacted one when the pump
     /// took it and the loop doses, the loop's IOB and reservoir, stamped with the loop's own time.
+    /// - Parameters:
+    ///   - tdd: the TDD the phone puts in its own status (`NightscoutManager.uploadDeviceStatus`): in `TDD` and
+    ///     in the reason. Nil for a past loop.
+    ///   - recommendedBolus: the bolus calculator's answer with no carbs, as the phone's status carries it.
+    ///     Nil for a past loop, as the phone uploads those.
     static func deviceStatus(
         determination: Determination,
         enactedAt: Date?,
+        iob loopIOB: IOBEntry? = nil,
         automates: Bool,
         units: GlucoseUnits,
         bolusIncrement: Decimal,
         dosingMode: String,
-        version: String
+        version: String,
+        watchBattery: (percent: Int, charging: Bool, at: Date)? = nil,
+        phoneBattery: (percent: Int, charging: Bool)? = nil,
+        tdd: Decimal? = nil,
+        recommendedBolus: Decimal? = nil
     ) throws -> Data {
         var determination = determination
         if units == .mmolL {
@@ -234,17 +246,23 @@ enum UntetheredNightscout {
             determination.minPredBG = determination.minPredBG?.asMmolL
             determination.threshold = determination.threshold?.asMmolL
         }
+        if let tdd {
+            determination.reason = injectTDD(into: determination.reason, tdd: tdd)
+            determination.tdd = tdd
+        }
         let time = enactedAt ?? determination.deliverAt ?? Date()
         var suggested = determination
         suggested.timestamp = determination.deliverAt
         var enacted = determination
         enacted.timestamp = enactedAt
-        let iob = determination.iob.map {
+        // c355: the loop's IOB with its parts (activity for LoopFollow's insulin activity), else the total alone
+        var iob = loopIOB ?? determination.iob.map {
             IOBEntry(
                 iob: $0, activity: 0, basaliob: 0, bolusiob: 0, netbasalinsulin: 0, bolusinsulin: 0,
                 iobWithZeroTemp: nil, lastBolusTime: nil, lastTemp: nil, time: time
             )
         }
+        iob?.time = time
         let status = Status(
             device: "Trio",
             openaps: OpenAPS(
@@ -252,10 +270,13 @@ enum UntetheredNightscout {
                 suggested: suggested,
                 enacted: automates && enactedAt != nil ? Received(determination: enacted) : nil,
                 version: version,
+                recommendedBolus: recommendedBolus,
                 dosingMode: dosingMode
             ),
             pump: Pump(clock: time, reservoir: determination.reservoir, bolusIncrement: bolusIncrement),
-            created_at: time
+            created_at: time,
+            watchBattery: watchBattery.map { WatchBatteryField(battery: $0.percent, isCharging: $0.charging, timestamp: $0.at) },
+            uploader: phoneBattery.map { UploaderField(battery: $0.percent, isCharging: $0.charging) }
         )
         return try JSONCoding.encoder.encode(status)
     }
@@ -265,6 +286,22 @@ enum UntetheredNightscout {
         let openaps: OpenAPS
         let pump: Pump
         let created_at: Date
+        /// c308: the watch's battery, as the phone's status carries it (`WatchBattery`), while that setting is on.
+        var watchBattery: WatchBatteryField?
+        /// c309: the iPhone's battery, where Nightscout and LoopFollow look for it, while the iPhone's last one is
+        /// recent.
+        var uploader: UploaderField?
+    }
+
+    private struct UploaderField: Encodable {
+        let battery: Int
+        let isCharging: Bool
+    }
+
+    private struct WatchBatteryField: Encodable {
+        let battery: Int
+        let isCharging: Bool
+        let timestamp: Date
     }
 
     private struct OpenAPS: Encodable {
@@ -272,6 +309,8 @@ enum UntetheredNightscout {
         let suggested: Determination
         let enacted: Received?
         let version: String
+        /// Left out when nil, as Nightscout then shows no recommendation.
+        let recommendedBolus: Decimal?
         let dosingMode: String
     }
 
@@ -292,6 +331,28 @@ enum UntetheredNightscout {
             var container = encoder.container(keyedBy: Key.self)
             try container.encode(true, forKey: .received)
         }
+    }
+
+    /// ", TDD: 12.3 U" after the last forecast value in the reason's first part, as
+    /// `NightscoutManager.injectTDD` writes it into the phone's status.
+    static func injectTDD(into reason: String, tdd: Decimal) -> String {
+        let tddString = ", TDD: \(tdd) U"
+        let pattern = "(minPredBG|minGuardBG|IOBpredBG|COBpredBG|UAMpredBG):?\\s*(-?\\d+(?:\\.\\d+)?)"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
+            return reason + tddString
+        }
+        let components = reason.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
+        let mainPart = String(components[0])
+        let tailPart = components.count > 1 ? ";" + components[1] : ""
+        let nsRange = NSRange(mainPart.startIndex ..< mainPart.endIndex, in: mainPart)
+        if let lastMatch = regex.matches(in: mainPart, options: [], range: nsRange).last,
+           let matchRange = Range(lastMatch.range, in: mainPart)
+        {
+            var modifiedMainPart = mainPart
+            modifiedMainPart.insert(contentsOf: tddString, at: matchRange.upperBound)
+            return modifiedMainPart + tailPart
+        }
+        return reason + tddString
     }
 
     /// The glucose values in a determination's reason in mmol/L, as Nightscout shows the reason.

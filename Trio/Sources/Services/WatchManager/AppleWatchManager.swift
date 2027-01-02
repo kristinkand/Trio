@@ -19,12 +19,17 @@ enum WatchAppPresence {
     /// Anything from the watch app this recent counts as the app being there.
     static let trustFor: TimeInterval = 3 * 60 * 60
     private static let key = "WatchAppPresence.lastHeard"
+    /// Only around the copy in memory, never around the write to UserDefaults: that write tells its observers at
+    /// once, SwiftUI's among them, which wait for a screen update while the screen's readiness waited for this lock
+    /// (11 December, 16:21: the watch connection's thread held it while writing, the main thread waited to read
+    /// `lastHeard` for the readiness list, and iOS ended Trio as stuck).
     private static let lock = NSLock()
+    private static var cached: Double?
 
     static func heardFromWatch() {
-        lock.lock()
-        defer { lock.unlock() }
-        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key)
+        let now = Date().timeIntervalSince1970
+        lock.withLock { cached = now }
+        UserDefaults.standard.set(now, forKey: key)
         // the watch spoke: a "No Word From the Watch" booked ahead for this silence isn't said
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [UntetheredPhoneManager.watchSilentID])
         // the connection is back: its notice no longer stands
@@ -32,9 +37,11 @@ enum WatchAppPresence {
     }
 
     static var lastHeard: Date? {
-        lock.lock()
-        defer { lock.unlock() }
-        let seconds = UserDefaults.standard.double(forKey: key)
+        let seconds = lock.withLock { cached } ?? {
+            let saved = UserDefaults.standard.double(forKey: key)
+            lock.withLock { if cached == nil { cached = saved } }
+            return saved
+        }()
         return seconds > 0 ? Date(timeIntervalSince1970: seconds) : nil
     }
 
@@ -127,6 +134,25 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
                 guard let self = self else { return }
                 // Skip if no watch is paired or app not installed
                 guard let session = self.session, self.watchNeedsState(session) else { return }
+                self.pushWatchState()
+            }
+            .store(in: &subscriptions)
+
+        // a G7 reading marked unreliable goes to the watch too, shown there greyed with a warning
+        UnsureGlucoseStore.shared.$readings
+            .dropFirst()
+            .receive(on: DispatchQueue.global(qos: .background))
+            .sink { [weak self] _ in
+                guard let self = self, let session = self.session, self.watchNeedsState(session) else { return }
+                self.pushWatchState()
+            }
+            .store(in: &subscriptions)
+
+        // c391: the iPhone's Bluetooth went off or on: the watch decides by it whether the phone can loop
+        Foundation.NotificationCenter.default.publisher(for: .phoneBluetoothDidChange)
+            .receive(on: DispatchQueue.global(qos: .background))
+            .sink { [weak self] _ in
+                guard let self = self, let session = self.session, self.watchNeedsState(session) else { return }
                 self.pushWatchState()
             }
             .store(in: &subscriptions)
@@ -325,6 +351,32 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
                     )
                 }
 
+                // the watch reads the sensor itself while the CGM shares its configuration (G7: Read on Apple Watch),
+                // as LoopKit/Loop#2545's WatchDataManager does
+                let sharingCGM = self.fetchGlucoseManager.cgmManager as? PluginConfigurationSharing
+                watchState.watchReadsSensor = sharingCGM?.isConfigurationSharingEnabled ?? false
+                if let cgm = sharingCGM, cgm.isConfigurationSharingEnabled {
+                    // without the export's time, so an unchanged sensor leaves the watch state unchanged
+                    let export = cgm.exportConfiguration()
+                    let configuration = SharedPluginConfiguration(
+                        managerIdentifier: export.managerIdentifier,
+                        asOf: .distantPast,
+                        state: export.state
+                    )
+                    watchState.watchSensorConfiguration = try? PropertyListSerialization.data(
+                        fromPropertyList: configuration.rawValue,
+                        format: .binary,
+                        options: 0
+                    )
+                }
+                // only to a watch that reads the sensor: a watch without readings of its own has nothing to upload.
+                // On this branch the G7 has no Read on Apple Watch: the watch reads it when its session is direct
+                // (set further down, after the early return without readings), so that counts too.
+                let watchReadsG7Directly = (self.fetchGlucoseManager?.cgmManager as? G7CGMManager)
+                    .map { $0.state.sessionMode == .direct && $0.state.sensorID != nil } ?? false
+                watchState.watchNightscout = watchState.watchReadsSensor || watchReadsG7Directly ?
+                    self.watchNightscoutCredentials() : nil
+
                 guard let latestGlucose = glucoseObjects.first else {
                     return watchState
                 }
@@ -452,7 +504,7 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
                    g7.state.sensorID != nil
                 {
                     let export = g7.exportConfiguration()
-                    let configuration = SharedDeviceConfiguration(
+                    let configuration = SharedPluginConfiguration(
                         managerIdentifier: export.managerIdentifier,
                         asOf: .distantPast,
                         deliveredUnits: nil,
@@ -465,6 +517,7 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
                     )
                     watchState.watchReadsSensor = watchState.watchSensorConfiguration != nil
                 }
+                watchState.watchBatteryToNightscout = self.settingsManager.settings.watchBatteryToNightscout
                 watchState.glucoseRangeLow = self.lowGlucose
                 watchState.glucoseRangeHigh = self.highGlucose
                 watchState.glucoseRangeTarget = currentGlucoseTarget
@@ -580,19 +633,29 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
     }
 
     /// Carb entries (without fat and protein equivalents) and boluses of the last 24 hours, for the watch chart.
-    private func chartTreatments() async -> (carbs: [TimeInterval], boluses: [[String: Any]], iobCob: [[String: Double]]) {
+    private func chartTreatments() async
+        -> (carbs: [TimeInterval], carbAmounts: [Double], boluses: [[String: Any]], iobCob: [[String: Double]])
+    {
         let context = CoreDataStack.shared.newTaskContext()
         context.name = "watchChartTreatments"
         let since = Date.oneDayAgo
         return await context.perform {
             let carbRequest = NSFetchRequest<CarbEntryStored>(entityName: "CarbEntryStored")
             carbRequest.predicate = NSPredicate.carbsForChart(since: since)
-            let carbs = ((try? context.fetch(carbRequest)) ?? []).compactMap { $0.date?.timeIntervalSince1970 }
+            let carbEntries = ((try? context.fetch(carbRequest)) ?? []).compactMap { entry in
+                entry.date.map { ($0.timeIntervalSince1970, entry.carbs) }
+            }
+            let carbs = carbEntries.map(\.0)
+            let carbAmounts = carbEntries.map(\.1)
             let bolusRequest = NSFetchRequest<PumpEventStored>(entityName: "PumpEventStored")
             bolusRequest.predicate = NSPredicate(format: "timestamp >= %@ AND bolus != nil", since as NSDate)
             let boluses: [[String: Any]] = ((try? context.fetch(bolusRequest)) ?? []).compactMap { event in
                 guard let date = event.timestamp, let bolus = event.bolus else { return nil }
-                return ["date": date.timeIntervalSince1970, "smb": bolus.isSMB]
+                return [
+                    "date": date.timeIntervalSince1970,
+                    "smb": bolus.isSMB,
+                    "amount": bolus.amount?.doubleValue ?? 0
+                ]
             }
             // the loops' IOB and COB, as the phone's chart shows them under its scrub line
             let determinationRequest = NSFetchRequest<OrefDetermination>(entityName: "OrefDetermination")
@@ -605,7 +668,7 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
                     "cob": Double(determination.cob)
                 ]
             }
-            return (carbs, boluses, iobCob)
+            return (carbs, carbAmounts, boluses, iobCob)
         }
     }
 
@@ -647,9 +710,20 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
         }
     }
 
+    private func watchNightscoutCredentials() -> WatchNightscoutCredentials? {
+        let settings = settingsManager.settings
+        guard settings.uploadWatchReadingsToNightscout, settings.isUploadEnabled, settings.uploadGlucose,
+              let urlString = keychain.getValue(String.self, forKey: NightscoutConfig.Config.urlKey),
+              let url = URL(string: urlString), url.host != nil,
+              let secret = keychain.getValue(String.self, forKey: NightscoutConfig.Config.secretKey), !secret.isEmpty
+        else { return nil }
+        let hash = Insecure.SHA1.hash(data: Data(secret.utf8)).map { String(format: "%02hhx", $0) }.joined()
+        return WatchNightscoutCredentials(url: url, secretHash: hash)
+    }
+
     // MARK: - Send to Watch
 
-    func watchStateToDictionary(from state: WatchState) -> [String: Any] {
+    static func watchStateToDictionary(from state: WatchState) -> [String: Any] {
         var dictionary: [String: Any] = [
             WatchMessageKeys.date: state.date.timeIntervalSince1970,
             WatchMessageKeys.currentGlucose: state.currentGlucose ?? "--",
@@ -708,8 +782,20 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
         if let dose = PhoneLastDose.date {
             dictionary[WatchMessageKeys.phoneLastDoseDate] = dose.timeIntervalSince1970
         }
-        dictionary[WatchMessageKeys.remoteControlSecret] = Self.remoteControlSecretForWatch(settingsManager.settings)
-
+        dictionary[WatchMessageKeys.phoneBluetoothOff] = PhoneBluetooth.isOff
+        dictionary[WatchMessageKeys.showUnreliableG7] = UnsureGlucoseStore.isEnabled
+        let unsureReadings = UnsureGlucoseStore.shared.snapshot
+        if let unsure = unsureReadings.last,
+           Date().timeIntervalSince(unsure.date) < UnsureGlucoseStore.freshFor
+        {
+            dictionary[WatchMessageKeys.unsureGlucoseMgdl] = unsure.mgdl
+            dictionary[WatchMessageKeys.unsureGlucoseDate] = unsure.date.timeIntervalSince1970
+        }
+        if UnsureGlucoseStore.isEnabled {
+            dictionary[WatchMessageKeys.unsureGlucoseValues] = unsureReadings.map {
+                ["mgdl": $0.mgdl, "date": $0.date.timeIntervalSince1970] as [String: Any]
+            }
+        }
         var forecastData: [String: Any] = [
             WatchMessageKeys.forecastConeMin: state.forecastConeMin,
             WatchMessageKeys.forecastConeMax: state.forecastConeMax,
@@ -730,8 +816,21 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
         if let lastLoopDate = state.lastLoopDate {
             dictionary[WatchMessageKeys.lastLoopDate] = lastLoopDate.timeIntervalSince1970
         }
+        dictionary[WatchMessageKeys.watchBatteryToNightscout] = state.watchBatteryToNightscout
+        // c309: the iPhone's battery, so the watch's own Nightscout status carries it too (11 December, second
+        // tester: in watch mode the watch uploads the loop's status itself, and the iPhone's battery went missing)
+        let device = UIDevice.current
+        if !device.isBatteryMonitoringEnabled { device.isBatteryMonitoringEnabled = true }
+        if device.batteryLevel >= 0 {
+            dictionary[WatchMessageKeys.phoneBattery] = [
+                "percent": Int((device.batteryLevel * 100).rounded()),
+                "charging": device.batteryState == .charging || device.batteryState == .full,
+                "date": Date().timeIntervalSince1970
+            ]
+        }
         dictionary[WatchMessageKeys.watchSensorConfiguration] = state.watchSensorConfiguration
         dictionary[WatchMessageKeys.watchReadsSensor] = state.watchReadsSensor
+        dictionary[WatchMessageKeys.watchNightscout] = state.watchNightscout?.dictionary ?? [String: String]()
         dictionary[WatchMessageKeys.glucoseRangeLow] = NSDecimalNumber(decimal: state.glucoseRangeLow).doubleValue
         dictionary[WatchMessageKeys.glucoseRangeHigh] = NSDecimalNumber(decimal: state.glucoseRangeHigh).doubleValue
         dictionary[WatchMessageKeys.glucoseRangeTarget] = NSDecimalNumber(decimal: state.glucoseRangeTarget).doubleValue
@@ -744,8 +843,10 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
         dictionary[WatchMessageKeys.glucoseAlarmUrgentLow] = thresholds(.urgentLow).max() ?? 54
         dictionary[WatchMessageKeys.glucoseAlarmLow] = thresholds(.low).max() ?? 0
         dictionary[WatchMessageKeys.glucoseAlarmHigh] = thresholds(.high).min() ?? 0
-        dictionary.merge(watchG7Details()) { _, new in new }
-        dictionary[WatchMessageKeys.peripheralData] = peripheralDetails()
+        let configuration = GlucoseAlertsStore.shared.configuration
+        dictionary[WatchMessageKeys.strongHighWatch] = configuration.strongHighOnWatch
+        dictionary[WatchMessageKeys.strongHighFromMinute] = configuration.strongHighFrom.minutesSinceMidnight
+        dictionary[WatchMessageKeys.strongHighUntilMinute] = configuration.strongHighUntil.minutesSinceMidnight
         return dictionary
     }
 
@@ -946,7 +1047,11 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
         var state = state
         state.date = Date()
 
-        var message: [String: Any] = watchStateToDictionary(from: state)
+        var message: [String: Any] = Self.watchStateToDictionary(from: state)
+        message[WatchMessageKeys.remoteControlSecret] = Self.remoteControlSecretForWatch(settingsManager.settings)
+        // the phone's paired devices, for the watch's own sensor and device views
+        message.merge(watchG7Details()) { _, new in new }
+        message[WatchMessageKeys.peripheralData] = peripheralDetails()
         // the target range the watch-face graph shades, as the Live Activity does
         message[Self.complicationRangeLowKey] = NSDecimalNumber(decimal: lowGlucose).doubleValue
         message[Self.complicationRangeHighKey] = NSDecimalNumber(decimal: highGlucose).doubleValue
@@ -969,6 +1074,7 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
         // carbs and boluses as markers on the watch chart: times only, the values would crowd a watch screen
         let treatments = await chartTreatments()
         message[WatchMessageKeys.chartCarbs] = treatments.carbs
+        message[WatchMessageKeys.chartCarbAmounts] = treatments.carbAmounts
         message[WatchMessageKeys.chartBoluses] = treatments.boluses
         message[WatchMessageKeys.chartIobCob] = treatments.iobCob
 
@@ -1233,6 +1339,17 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
         }
     }
 
+    func session(_: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
+        if let beat = applicationContext[WatchMessageKeys.untetheredLoopHeartbeat] as? [String: Any] {
+            WatchAppPresence.heardFromWatch()
+            Task { @MainActor in self.untethered.receiveLoopHeartbeat(beat) }
+        }
+        if let battery = applicationContext[WatchMessageKeys.watchBattery] as? [String: Any] {
+            WatchBatteryStore.store(battery)
+            Task { @MainActor in await self.untethered.checkWatchBattery() }
+        }
+    }
+
     func session(_: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
         WatchAppPresence.heardFromWatch()
         if userInfo[UntetheredEnvelope.key] != nil {
@@ -1243,10 +1360,14 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
             Self.storeWatchPushToken(token)
             return
         }
-        if let readiness = userInfo[WatchMessageKeys.watchReadiness] as? [String: Any] {
-            WatchReadiness.store(readiness)
-            if let counter = readiness["podCounter"] as? String { untethered.acceptWatchPodCounter(counter) }
-            untethered.letWatchMeetPodIfNeeded()
+        if let battery = userInfo[WatchMessageKeys.watchBattery] as? [String: Any] {
+            WatchBatteryStore.store(battery)
+            Task { @MainActor in await self.untethered.checkWatchBattery() }
+            if let readiness = userInfo[WatchMessageKeys.watchReadiness] as? [String: Any] {
+                WatchReadiness.store(readiness)
+                if let counter = readiness["podCounter"] as? String { untethered.acceptWatchPodCounter(counter) }
+                untethered.letWatchMeetPodIfNeeded()
+            }
             return
         }
         if userInfo["watchLogs"] != nil {
@@ -1314,6 +1435,11 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
     /// A state or untethered message the system couldn't deliver: said, so a phone that sends into nothing shows in
     /// the log (18 November: 45 minutes of nothing reaching the watch, and nothing on the phone said so).
     func session(_: WCSession, didFinish userInfoTransfer: WCSessionUserInfoTransfer, error: Error?) {
+        // c370: a command from the iPhone's screens that never left says so at once; one delivered copy settles it
+        let payload = userInfoTransfer.userInfo
+        if payload[UntetheredEnvelope.key] != nil {
+            DispatchQueue.main.async { [untethered] in untethered?.queuedTransferFinished(payload, error: error) }
+        }
         guard let error else { return }
         warning(.watch, "Watch transfer not delivered (\(userInfoTransfer.userInfo.keys.sorted().joined(separator: ", ")))", error: error)
     }
@@ -1369,14 +1495,7 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
         let mode = settingsManager.settings.watchUsageMode
         guard mode[keyPath: permission] else {
             info(.watch, "Rejected watch \(action) request in watch usage mode \(mode.rawValue)")
-            sendAcknowledgment(
-                toWatch: false,
-                message: String(
-                    localized: "Not allowed by the Watch Usage Mode in Trio settings.",
-                    comment: "Failure message sent to watch when the watch usage mode does not allow the requested action"
-                ),
-                ackCode: .genericFailure
-            )
+            sendAcknowledgment(toWatch: false, message: WatchUsageMode.notAllowedMessage, ackCode: .genericFailure)
             return false
         }
         return true

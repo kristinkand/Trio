@@ -11,8 +11,14 @@ struct GlucoseTrendView: View {
         state.currentGlucoseIsWatchOwn || state.newestReadingIsOwn
     }
 
-    /// This branch keeps no unreliable readings (no "Show Unreliable Sensor Readings"): never one to show.
-    private var unsureReading: (date: Date, mgdl: Int)? { nil }
+    /// A reading the sensor marked unreliable, newer than the reliable one shown and fresh: greyed with a warning sign.
+    private var unsureReading: (date: Date, mgdl: Int)? {
+        guard let date = state.unsureGlucoseDate, let mgdl = state.unsureGlucoseMgdl,
+              Date().timeIntervalSince(date) < 12 * 60
+        else { return nil }
+        let shown = state.glucoseValues.last?.date ?? .distantPast
+        return date > shown ? (date, mgdl) : nil
+    }
 
     private var showsGlucose: Bool {
         !isWatchStateDated || unsureReading != nil
@@ -37,6 +43,13 @@ struct GlucoseTrendView: View {
     }
 
     private var bottomText: String {
+        if let unsureReading {
+            let minutes = max(0, Int(Date().timeIntervalSince(unsureReading.date) / 60))
+            return String(
+                localized: "Not reliable · \(minutes) min",
+                comment: "Shown under a glucose value the G7 itself marks unreliable (minutes since the reading)"
+            )
+        }
         // the sensor's own state, when it sends no glucose: the reason, not "stale"
         let host = WatchCGMHost.shared
         if let label = host.sensorStateText, !host.isLent,
@@ -181,6 +194,16 @@ struct GlucoseTrendView: View {
         }
     }
 
+    private var trendCutouts: Int {
+        switch state.trend {
+        case "DoubleDown",
+             "DoubleUp": 1
+        case "TripleDown",
+             "TripleUp": 2
+        default: 0
+        }
+    }
+
     var body: some View {
         VStack {
             ZStack {
@@ -193,7 +216,8 @@ struct GlucoseTrendView: View {
                 TrendShape(
                     isWatchStateDated: !showsGlucose,
                     rotationDegrees: effectiveRotation,
-                    deviceType: state.deviceType
+                    deviceType: state.deviceType,
+                    cutouts: trendCutouts
                 )
                 .animation(.spring(response: 0.5, dampingFraction: 0.6), value: effectiveRotation)
                 .shadow(color: Color.black.opacity(0.5), radius: 5)

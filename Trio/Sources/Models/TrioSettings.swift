@@ -83,11 +83,12 @@ struct TrioSettings: JSON, Equatable, Encodable {
     /// While untethered with the phone out of reach, the watch uploads its readings and loops to Nightscout itself,
     /// over Wi-Fi or its own cellular connection. Off until chosen.
     var nightscoutUploadWatch: Bool = false
-    /// The home screen's background takes the untethered color while the watch has the pump.
-    var untetheredTintHomeWatch: Bool = true
     var watchUsageMode: WatchUsageMode = .companion
     /// The watch’s own urgent low alarm sounds through Silent Mode.
     var useCriticalAlertsWatch: Bool = false
+    var uploadWatchReadingsToNightscout: Bool = false
+    /// The watch's battery in the Nightscout device status; off, as followers may see Nightscout.
+    var watchBatteryToNightscout: Bool = false
     var watchComplicationCornerValue: WatchComplicationValue = WatchComplicationDefaults.cornerValue
     var watchComplicationSecondaryValue: WatchComplicationValue = WatchComplicationDefaults.secondaryValue
     var watchComplicationStaleMinutes: Int = WatchComplicationDefaults.staleMinutes
@@ -210,7 +211,7 @@ extension TrioSettings: Decodable {
         }
 
         if let cgmPluginIdentifier = try? container.decode(String.self, forKey: .cgmPluginIdentifier) {
-            settings.cgmPluginIdentifier = cgmPluginIdentifier
+            settings.cgmPluginIdentifier = DeviceCatalog.cgmIdentifier(forPersistedIdentifier: cgmPluginIdentifier)
         }
 
         if let uploadGlucose = try? container.decode(Bool.self, forKey: .uploadGlucose) {
@@ -401,16 +402,20 @@ extension TrioSettings: Decodable {
             settings.nightscoutUploadWatch = nightscoutUploadWatch
         }
 
-        if let untetheredTintHomeWatch = try? container.decode(Bool.self, forKey: .untetheredTintHomeWatch) {
-            settings.untetheredTintHomeWatch = untetheredTintHomeWatch
-        }
-
         if let watchUsageMode = try? container.decode(WatchUsageMode.self, forKey: .watchUsageMode) {
             settings.watchUsageMode = watchUsageMode
         }
 
         if let useCriticalAlertsWatch = try? container.decode(Bool.self, forKey: .useCriticalAlertsWatch) {
             settings.useCriticalAlertsWatch = useCriticalAlertsWatch
+        }
+
+        if let value = try? container.decode(Bool.self, forKey: .uploadWatchReadingsToNightscout) {
+            settings.uploadWatchReadingsToNightscout = value
+        }
+
+        if let watchBatteryToNightscout = try? container.decode(Bool.self, forKey: .watchBatteryToNightscout) {
+            settings.watchBatteryToNightscout = watchBatteryToNightscout
         }
 
         if let value = try? container.decode(WatchComplicationValue.self, forKey: .watchComplicationCornerValue) {

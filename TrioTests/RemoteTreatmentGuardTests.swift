@@ -224,6 +224,31 @@ import Testing
         #expect(Guard.evaluateCarbs(carbEntries: [entry], context: ctx) == .unknownCarbs(count: 1, grams: 30))
     }
 
+    @Test("A 0 g carb entry without an _id is allowed under a marker") func testZeroCarbEntryUnderMarker() {
+        let ctx = context(sentAt: minutes(-5), knownThrough: objectId(at: minutes(-6)))
+        let zero = Candidate(date: minutes(-60), amount: 0, nightscoutId: nil)
+        let notUploaded = Candidate(date: minutes(-50), amount: 10, nightscoutId: nil)
+
+        #expect(Guard.evaluateCarbs(carbEntries: [zero], context: ctx) == .allowed)
+        #expect(Guard.evaluateCarbs(carbEntries: [zero, notUploaded], context: ctx) == .unknownCarbs(count: 1, grams: 10))
+    }
+
+    @Test("A 0 g carb entry dated after the send time is rejected") func testZeroCarbEntryAfterSendTime() {
+        let zero = Candidate(date: minutes(-1), amount: 0, nightscoutId: nil)
+
+        #expect(
+            Guard
+                .evaluateCarbs(carbEntries: [zero], context: context(sentAt: minutes(-5))) == .unknownCarbs(count: 1, grams: 0)
+        )
+        #expect(
+            Guard.evaluateCarbs(
+                carbEntries: [zero],
+                context: context(sentAt: minutes(-5), knownThrough: objectId(at: minutes(-6)))
+            ) ==
+                .unknownCarbs(count: 1, grams: 0)
+        )
+    }
+
     // MARK: - Object id cache
 
     @Test("Upload responses map echoed ids to _ids and skip incomplete objects") func testUploadResponseMappings() {
@@ -730,6 +755,24 @@ import Testing
             Control
                 .timestampRejection(timeDifference: -121) == "Command rejected: the message has an invalid future timestamp."
         )
+    }
+
+    @Test("In watch mode a late copy says the watch may have had its own (c378)") func lateCopyInWatchMode() {
+        typealias Control = TrioRemoteControl
+        let message = Control.timestampRejection(timeDifference: 911, watchHadOwnCopy: true)
+        #expect(message?.hasPrefix("This iPhone got the command 15 min late") == true)
+        #expect(message?.contains("The Apple Watch may have had its own copy") == true)
+        #expect(Control.timestampRejection(timeDifference: 600, watchHadOwnCopy: true) == nil)
+        #expect(Control.CommandType.bolus.reachesWatchInWatchMode)
+        #expect(!Control.CommandType.switchProfile.reachesWatchInWatchMode)
+    }
+
+    @Test("No answer in time: with its own copy the watch may have answered already (c380)") func noAnswerWithOwnCopy() {
+        typealias Control = TrioRemoteControl
+        let own = Control.noWatchAnswerMessage(watchHadOwnCopy: true)
+        #expect(own.hasPrefix("The Apple Watch didn't answer this iPhone in time"))
+        #expect(own.contains("check before sending again"))
+        #expect(Control.noWatchAnswerMessage(watchHadOwnCopy: false).hasPrefix("No answer from the Apple Watch yet"))
     }
 
     private func payload(_ json: String) throws -> CommandPayload {

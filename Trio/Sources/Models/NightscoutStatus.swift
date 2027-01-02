@@ -8,6 +8,16 @@ struct NightscoutStatus: JSON {
     let uploader: Uploader?
     /// The loop's own time; without it Nightscout stamps the status when it arrives.
     var created_at: Date? = nil
+    /// The Apple Watch's battery, when it reported one within the last hour (LoopFollow shows it; Nightscout and
+    /// other followers ignore the field).
+    var watchBattery: WatchBattery? = nil
+}
+
+/// The Apple Watch's battery as the watch last reported it.
+struct WatchBattery: JSON {
+    let battery: Int
+    let isCharging: Bool
+    let timestamp: Date
 }
 
 struct OpenAPSStatus: JSON {

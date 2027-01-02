@@ -5,6 +5,7 @@ import LoopKit
 import LoopKitUI
 import Swinject
 import UIKit
+import WatchConnectivity
 
 protocol NightscoutManager: GlucoseSource {
     func fetchGlucose(since date: Date) async -> [BloodGlucose]
@@ -46,6 +47,7 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
     @Injected() private var carbsStorage: CarbsStorage!
     @Injected() private var pumpHistoryStorage: PumpHistoryStorage!
     @Injected() private var pumpStatusStorage: PumpStatusStorage!
+    @Injected() private var sensorChangeStorage: SensorChangeStorage!
     @Injected() private var storage: FileStorage!
     @Injected() private var settingsManager: SettingsManager!
     @Injected() private var broadcaster: Broadcaster!
@@ -329,6 +331,15 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
     /// before ending their background task. Uploads are serialized per pipeline, so these
     /// may fire alongside the Core Data triggers for the same change without double-uploading.
     func setupNotification() {
+        // the sensor's unreliable readings go up as their own treatments, for LoopFollow to show greyed
+        UnsureGlucoseStore.shared.$readings
+            .dropFirst()
+            .sink { [weak self] readings in
+                guard let self = self else { return }
+                Task { await self.uploadUnsureGlucose(readings) }
+            }
+            .store(in: &subscriptions)
+
         Foundation.NotificationCenter.default.publisher(for: .willUpdateOverrideConfiguration)
             .sink { [weak self] _ in
                 guard let self = self else { return }
@@ -741,7 +752,8 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
             pump: pump,
             uploader: uploader,
             // the loop's own time: a backlog uploaded newest first still leaves Nightscout on the newest loop
-            created_at: fetchedEnactedDetermination?.timestamp ?? modifiedSuggestedDetermination?.deliverAt
+            created_at: fetchedEnactedDetermination?.timestamp ?? modifiedSuggestedDetermination?.deliverAt,
+            watchBattery: settingsManager.settings.watchBatteryToNightscout ? WatchBatteryStore.latest : nil
         )
 
         do {
@@ -777,9 +789,16 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
         let units = settingsManager.settings.units
         let automates = settingsManager.settings.dosingMode.automation != .off
         let bolusIncrement = settingsManager.preferences.bolusIncrement
-        for var determination in determinations.sorted(by: { ($0.deliverAt ?? .distantPast) < ($1.deliverAt ?? .distantPast) }) {
+        let sorted = determinations.sorted(by: { ($0.deliverAt ?? .distantPast) < ($1.deliverAt ?? .distantPast) })
+        // c308: while the watch has the pump the phone has no loop of its own, so its live status (with both
+        // batteries) never goes up: the newest of the watch's loops, if recent, carries them instead (10 December:
+        // no battery in Nightscout for the second and third testers, who are mostly in watch mode)
+        let batteryLevel = await UIDevice.current.batteryLevel
+        let batteryState = await UIDevice.current.batteryState
+        for (index, var determination) in sorted.enumerated() {
             let enactedAt = determination.received == true ? determination.timestamp : nil
             let time = enactedAt ?? determination.deliverAt ?? Date()
+            let isLive = index == sorted.count - 1 && Date().timeIntervalSince(time) < 10 * 60
             if units == .mmolL {
                 determination.reason = parseReasonGlucoseValuesToMmolL(determination.reason)
                 determination.current_target = determination.current_target?.asMmolL
@@ -812,8 +831,15 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
                     status: nil,
                     bolusIncrement: bolusIncrement
                 ),
-                uploader: nil,
-                created_at: time
+                uploader: isLive && batteryLevel >= 0
+                    ? Uploader(
+                        batteryVoltage: nil,
+                        battery: Int(batteryLevel * 100),
+                        isCharging: batteryState == .charging || batteryState == .full
+                    )
+                    : nil,
+                created_at: time,
+                watchBattery: isLive && settingsManager.settings.watchBatteryToNightscout ? WatchBatteryStore.latest : nil
             )
             do {
                 try await nightscout.uploadDeviceStatus(status)
@@ -981,7 +1007,10 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
     private func performUploadGlucose() async {
         do {
             try await uploadGlucose(glucoseStorage.getGlucoseNotYetUploadedToNightscout())
-            try await uploadNonCoreDataTreatments(glucoseStorage.getCGMStateNotYetUploadedToNightscout())
+            let sensorChanges = try await sensorChangeStorage.getSensorChangesNotYetUploadedToNightscout()
+            if await uploadNonCoreDataTreatments(sensorChanges) {
+                await sensorChangeStorage.markUploadedToNightscout(sensorChanges)
+            }
         } catch {
             warning(.nightscout, "Failed to load pending glucose for upload", error: error)
         }
@@ -1040,17 +1069,73 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
         }
 
         do {
+            let lacking = try await readingsNightscoutLacks(glucose, nightscout: nightscout)
+            let new = holdingForWatchCopy(lacking)
+            let held = Set(lacking.map(\.id)).subtracting(new.map(\.id))
+
             // Upload in Batches of 100
-            for chunk in glucose.chunks(ofCount: 100) {
+            for chunk in new.chunks(ofCount: 100) {
                 try await nightscout.uploadGlucose(Array(chunk))
             }
 
             // If successful, update the isUploadedToNS property of the GlucoseStored objects
-            await updateGlucoseAsUploaded(glucose)
+            // held readings stay to upload: the next round checks Nightscout for the watch's copy again
+            await updateGlucoseAsUploaded(glucose.filter { !held.contains($0.id) })
 
-            info(.nightscout, "Uploaded \(glucose.count) glucose values")
+            info(.nightscout, "Uploaded \(new.count) glucose values" + (
+                lacking.count < glucose.count ?
+                    ", \(glucose.count - lacking.count) already in Nightscout from the watch" : ""
+            ) + (held.isEmpty ? "" : ", \(held.count) waiting for the watch's copy"))
         } catch {
             warning(.nightscout, "Upload of \(glucose.count) glucose values failed", error: error)
+        }
+    }
+
+    /// While the watch uploads to Nightscout (watch mode's Upload to Nightscout From the Watch, or the watch's own
+    /// readings with Upload Watch Readings), the readings Nightscout doesn't have yet: the watch's copy of a reading
+    /// can reach Nightscout before the iPhone's, with timestamps a few seconds apart; Nightscout would keep both.
+    /// Without either setting, all of them, without asking Nightscout.
+    private func readingsNightscoutLacks(_ glucose: [BloodGlucose], nightscout: NightscoutAPI) async throws -> [BloodGlucose] {
+        guard settingsManager.settings.nightscoutUploadWatch || settingsManager.settings.uploadWatchReadingsToNightscout,
+              let oldest = glucose.map(\.dateString).min()
+        else { return glucose }
+        let existing = try await nightscout.fetchLastGlucose(sinceDate: oldest.addingTimeInterval(-Self.sameReading))
+            .map(\.dateString)
+        return Self.readings(glucose, notIn: existing)
+    }
+
+    /// c347: while the watch has the pump and uploads, a reading too young for the watch's copy to be in yet waits for
+    /// the next round, which checks Nightscout again. Uploaded first here, the watch's copy came seconds later and
+    /// Nightscout had the reading twice (fourth tester, 19 December, 16:00 and 16:55).
+    private func holdingForWatchCopy(_ readings: [BloodGlucose]) -> [BloodGlucose] {
+        // c350: the watch uploads only while it can't reach the phone (`uploadToNightscout`); in reach, nobody else
+        // uploads, and holding only made the reading 5 minutes late (code review, 20 December). c351: the phone's
+        // "reachable" needs the watch app running, which it mostly isn't; a watch that sent anything lately reaches
+        // the phone, so it doesn't upload either (second code review, 20 December).
+        let heardLately = WatchAppPresence.lastHeard.map { Date().timeIntervalSince($0) < Self.watchInReachWithin } ?? false
+        guard settingsManager.settings.nightscoutUploadWatch, !UntetheredGate.state.session.isIdle,
+              WCSession.isSupported(), !WCSession.default.isReachable, !heardLately
+        else { return readings }
+        let now = Date()
+        return readings.filter { now.timeIntervalSince($0.dateString) >= Self.watchCopyWait }
+    }
+
+    /// How long a reading waits for the watch's copy: the watch uploads within about a minute of a reading when it can,
+    /// and each new reading starts a round of the phone's that uploads what's still missing.
+    static let watchCopyWait: TimeInterval = 4 * 60
+
+    /// c351: anything from the watch this recent means it reaches the phone: the watch sends each loop's records
+    /// (about every 5 minutes) while it can.
+    static let watchInReachWithin: TimeInterval = 6 * 60
+
+    /// Nightscout has the reading when it has one this close: the watch's copy of a reading carries a timestamp a few
+    /// seconds apart from the phone's, and readings are 5 minutes apart.
+    static let sameReading: TimeInterval = 150
+
+    /// The readings with no entry in `existing` within `sameReading`.
+    static func readings(_ glucose: [BloodGlucose], notIn existing: [Date]) -> [BloodGlucose] {
+        glucose.filter { reading in
+            !existing.contains { abs($0.timeIntervalSince(reading.dateString)) < sameReading }
         }
     }
 
@@ -1432,6 +1517,35 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
             targetBottom: nil
         )
         return await uploadNonCoreDataTreatments([note])
+    }
+
+    private static let unsureUploadedKey = "trio.unsureGlucoseUploadedUntil"
+
+    /// Readings the sensor marks unreliable, each as an "Unreliable Glucose" treatment: LoopFollow (exposed branches)
+    /// shows them greyed with a warning sign. Not entries: LoopFollow reads every entry but calibrations as a glucose
+    /// value, so an entry would show as a real reading in every LoopFollow; an unknown treatment type it skips.
+    /// Never in Nightscout's glucose, statistics or anything Trio downloads.
+    private func uploadUnsureGlucose(_ readings: [UnsureGlucose]) async {
+        guard isUploadEnabled, isUploadGlucoseEnabled, UnsureGlucoseStore.isEnabled else { return }
+        let uploadedUntil = UserDefaults.standard.object(forKey: Self.unsureUploadedKey) as? Date ?? .distantPast
+        let pending = readings.filter { $0.date > uploadedUntil }
+        guard let newest = pending.last?.date else { return }
+        let treatments = pending.map { reading in
+            NightscoutTreatment(
+                eventType: .nsUnreliableGlucose,
+                createdAt: reading.date,
+                enteredBy: NightscoutTreatment.local,
+                notes: String(localized: "Unreliable reading (sensor issue): \(reading.mgdl) mg/dL"),
+                targetTop: nil,
+                targetBottom: nil,
+                glucoseType: "Sensor",
+                glucose: String(reading.mgdl),
+                units: "mg/dl"
+            )
+        }
+        if await uploadNonCoreDataTreatments(treatments) {
+            UserDefaults.standard.set(newest, forKey: Self.unsureUploadedKey)
+        }
     }
 
     // TODO: have this checked; this has never actually written anything to file; the entire logic of this function seems broken

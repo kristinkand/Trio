@@ -44,14 +44,14 @@ import Testing
         func bolus(_ minutes: Double, _ id: String, _ units: Double, automatic: Bool, external: Bool = false) -> NewPumpEvent {
             event(minutes, .bolus, DoseEntry(
                 type: .bolus, startDate: start + minutes * 60, endDate: start + minutes * 60 + 40, value: units,
-                unit: .units, decisionId: nil, deliveredUnits: units, syncIdentifier: id, insulinType: .novolog,
+                unit: .units, deliveredUnits: units, syncIdentifier: id, insulinType: .novolog,
                 automatic: automatic, manuallyEntered: external
             ))
         }
         func temp(_ minutes: Double, _ id: String, _ rate: Double, for length: Double, delivered: Double?) -> NewPumpEvent {
             event(minutes, .tempBasal, DoseEntry(
                 type: .tempBasal, startDate: start + minutes * 60, endDate: start + (minutes + length) * 60, value: rate,
-                unit: .unitsPerHour, decisionId: nil, deliveredUnits: delivered, syncIdentifier: id, insulinType: .novolog,
+                unit: .unitsPerHour, deliveredUnits: delivered, syncIdentifier: id, insulinType: .novolog,
                 automatic: true
             ))
         }
@@ -64,13 +64,13 @@ import Testing
             temp(65, "t-cancelled", 2.35, for: 12.5, delivered: 0.5),
             event(80, .basal, DoseEntry(
                 type: .basal, startDate: start + 80 * 60, endDate: start + 110 * 60, value: 0.8, unit: .unitsPerHour,
-                decisionId: nil, deliveredUnits: 0.4, syncIdentifier: "s-schedule", insulinType: .novolog
+                deliveredUnits: 0.4, syncIdentifier: "s-schedule", insulinType: .novolog
             )),
             event(110, .suspend, DoseEntry(
-                type: .suspend, startDate: start + 110 * 60, value: 0, unit: .units, decisionId: nil, syncIdentifier: "p-suspend"
+                type: .suspend, startDate: start + 110 * 60, value: 0, unit: .units, syncIdentifier: "p-suspend"
             )),
             event(140, .resume, DoseEntry(
-                type: .resume, startDate: start + 140 * 60, value: 0, unit: .units, decisionId: nil, syncIdentifier: "p-resume"
+                type: .resume, startDate: start + 140 * 60, value: 0, unit: .units, syncIdentifier: "p-resume"
             ))
         ]
     }
@@ -122,6 +122,49 @@ import Testing
         #expect(Self.withoutID(watch) == Self.withoutID(phone))
     }
 
+    @Test("Nightscout: the watch's doses keep the pod's ID on the phone, as the watch uploads them (c367)")
+    func watchDosesKeepPodID() async throws {
+        let events = Self.events(from: Date().addingTimeInterval(-4 * 3600))
+        try await storage.storePumpEvents(
+            events,
+            replacePendingEvents: false,
+            coveredSince: nil,
+            idFromSyncIdentifier: true
+        )
+        let rows = try await coreDataStack.fetchEntitiesAsync(
+            ofType: PumpEventStored.self,
+            onContext: testContext,
+            predicate: NSPredicate.pumpHistoryLast1440Minutes,
+            key: "timestamp",
+            ascending: false
+        ) as? [PumpEventStored] ?? []
+        let pairs = await testContext.perform { rows.compactMap { row in row.syncIdentifier.map { ($0, row.id) } } }
+        #expect(!pairs.isEmpty)
+        for (sync, id) in pairs { #expect(id == sync, "the Nightscout id the watch uses for the same dose") }
+        // the phone's own doses keep IDs of their own
+        let at = Date().addingTimeInterval(-2 * 3600)
+        let ownBolus = NewPumpEvent(
+            date: at,
+            dose: DoseEntry(
+                type: .bolus, startDate: at, endDate: at + 40, value: 1, unit: .units,
+                deliveredUnits: 1, syncIdentifier: "phone-own", automatic: false
+            ),
+            raw: Data("phone-own".utf8),
+            title: "bolus",
+            type: .bolus
+        )
+        try await storage.storePumpEvents([ownBolus], replacePendingEvents: false)
+        let own = try await coreDataStack.fetchEntitiesAsync(
+            ofType: PumpEventStored.self,
+            onContext: testContext,
+            predicate: NSPredicate.pumpHistoryLast1440Minutes,
+            key: "timestamp",
+            ascending: false
+        ) as? [PumpEventStored] ?? []
+        let ownID = await testContext.perform { own.first { $0.syncIdentifier == "phone-own" }?.id }
+        #expect(ownID.flatMap(UUID.init(uuidString:)) != nil)
+    }
+
     @Test("TDD's history: the watch keeps what the phone's TDD reads") func tddHistory() async throws {
         let events = Self.events(from: Date().addingTimeInterval(-4 * 3600))
         try await storage.storePumpEvents(events, replacePendingEvents: false)
@@ -152,7 +195,7 @@ import Testing
                 date: start + minutes * 60,
                 dose: DoseEntry(
                     type: .bolus, startDate: start + minutes * 60, endDate: start + minutes * 60 + 266, value: 6.65,
-                    unit: .units, decisionId: nil, syncIdentifier: id, automatic: false, isMutable: true
+                    unit: .units, syncIdentifier: id, automatic: false, isMutable: true
                 ),
                 raw: Data(id.utf8),
                 title: "bolus",

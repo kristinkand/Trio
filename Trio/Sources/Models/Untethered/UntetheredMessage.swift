@@ -60,19 +60,31 @@ struct UntetheredRemoteAdjustment: Codable, Equatable {
         case cancelOverride
         /// A custom target in mg/dL for its minutes, as the phone's remote control sets one.
         case startTempTarget(targetMgdl: Decimal, minutes: Decimal)
+        /// A temp target preset by name, from the iPhone's own screens: the watch runs it as the preset, shown as such.
+        case startTempTargetPreset(name: String)
         case cancelTempTarget
+        /// c343: a meal changed from LoopFollow (`edit_meal`) by the id of its entry, the watch's or one the phone
+        /// had before the session: the watch changes its copy, which reaches the phone as the watch's own edit.
+        case editMeal(id: String, carbs: Decimal, fat: Decimal, protein: Decimal, date: Date)
+        /// c343: `delete_meal`, by the id of its entry.
+        case deleteMeal(id: String)
     }
 
     let id: UUID
     let sentAt: Date
     let action: Action
+    /// Set for a command from the iPhone's own screens (`UntetheredRemoteTreatment.phoneWindow`); nil: `window`.
+    var validFor: TimeInterval? = nil
 
     var summary: String {
         switch action {
         case let .startOverride(name): return "start override \(name)"
         case .cancelOverride: return "cancel override"
         case let .startTempTarget(target, minutes): return "temp target \(target) mg/dL for \(minutes) min"
+        case let .startTempTargetPreset(name): return "temp target preset \(name)"
         case .cancelTempTarget: return "cancel temp target"
+        case let .editMeal(_, carbs, fat, protein, _): return "edit meal to \(carbs) g carbs, \(fat) g fat, \(protein) g protein"
+        case .deleteMeal: return "delete meal"
         }
     }
 
@@ -91,6 +103,58 @@ struct UntetheredRemoteAdjustment: Codable, Equatable {
 
 /// A remote bolus or meal on its way to the watch. Sent interactively and queued as well: the watch acts on the
 /// first copy that arrives and ignores the other one.
+/// c372: a remote bolus from LoopFollow is refused when boluses the sender couldn't have seen add up to 20 % of it: given
+/// before it was sent, but not in Nightscout yet then. Fourth tester, 22 December: a 3.45 U breakfast bolus reached
+/// Nightscout 7 minutes late, LoopFollow warned of a missed bolus, and the iPhone's guard against this
+/// (`RemoteTreatmentGuard`) doesn't run while the watch has the pump. As that guard, only the insulin the sender
+/// didn't know of; a second bolus sent knowing of the first goes through.
+enum UntetheredRemoteGuard {
+    static let unknownInsulinThreshold: Decimal = 0.2
+    /// The phone uploads a dose within about this long of taking its record. Assumed, not reported back: a phone
+    /// whose upload fails (offline, Nightscout down) makes such a dose count as known.
+    static let phoneUploadLag: TimeInterval = 60
+    static let lookback: TimeInterval = 6 * 60 * 60
+
+    struct Unknown: Equatable {
+        let units: Decimal
+        let newestDate: Date
+        let newestUnits: Decimal
+    }
+
+    /// The session's boluses and SMBs before `sentAt` that weren't in Nightscout by then (`inNightscoutAt`, by pod ID),
+    /// nil when none. A dose with no time noted counts as unknown only while its record still waits for the phone
+    /// (`waiting`, record keys): one the phone took before the time was noted (an older build) is in Nightscout.
+    static func unknownBoluses(
+        _ history: [PumpHistoryEvent],
+        inNightscoutAt: [String: Date],
+        waiting: Set<String>,
+        sentAt: Date,
+        sessionStart: Date?,
+        now: Date
+    ) -> Unknown? {
+        guard let sessionStart else { return nil }
+        let from = max(sessionStart, now.addingTimeInterval(-lookback))
+        let unknown = history.filter { event in
+            guard [.bolus, .smb].contains(event.type), event.isExternal != true, event.isExternalInsulin != true,
+                  event.timestamp >= from, event.timestamp <= sentAt, (event.amount ?? 0) > 0
+            else { return false }
+            return inNightscoutAt[event.id].map { $0 > sentAt }
+                ?? waiting.contains(UntetheredRecord.pumpEventKey(event.id))
+        }
+        guard let newest = unknown.max(by: { $0.timestamp < $1.timestamp }) else { return nil }
+        return Unknown(
+            units: unknown.reduce(Decimal(0)) { $0 + ($1.amount ?? 0) },
+            newestDate: newest.timestamp,
+            newestUnits: newest.amount ?? 0
+        )
+    }
+
+    static func rejects(_ unknown: Unknown?, requested: Decimal) -> Bool {
+        guard let unknown, requested > 0 else { return false }
+        return unknown.units >= requested * unknownInsulinThreshold
+    }
+}
+
 struct UntetheredRemoteTreatment: Codable, Equatable {
     let id: UUID
     /// When the command was sent, not received: the watch refuses it once it is older than `window`, and counts the
@@ -102,9 +166,16 @@ struct UntetheredRemoteTreatment: Codable, Equatable {
     let protein: Decimal?
     /// A meal's own time, when it was given one.
     let carbsDate: Date?
+    /// The meal's note from the iPhone's own screens; nil for a remote meal, noted as one.
+    var note: String? = nil
+    /// Set for a command from the iPhone's own screens (`phoneWindow`); nil: `window`.
+    var validFor: TimeInterval? = nil
 
     /// As the phone's remote control (`TrioRemoteControl.timeWindow`).
     static let window: TimeInterval = 600
+    /// A command from the iPhone's own screens is refused after 2 minutes: the user is waiting for it right then, and a
+    /// bolus must not arrive later by surprise.
+    static let phoneWindow: TimeInterval = 120
 
     /// The same for the copy the phone passes on and the copy sent straight to the watch, so the watch acts on one.
     static func id(sentAt: TimeInterval, commandType: String, bolus: Decimal?, carbs: Int?, fat: Int?, protein: Int?) -> UUID {
@@ -158,6 +229,9 @@ struct UntetheredHandover: Codable, Equatable {
     /// When the phone sent the commit, by its clock: with the deadline, the watch logs how far the two clocks and the
     /// delivery put it from the phone's view, should a start ever fail at the edge of the lease.
     var committedAt: Date? = nil
+    /// When the phone cancelled the temp basal that ran at its release, low or high; nil when none ran or the pump
+    /// didn't take the cancel. The grant's history is older and still holds that temp at its programmed length.
+    var tempBasalCancelledAt: Date? = nil
 }
 
 /// A temp basal handed over: the side letting go cancels it, so its record ends where the pod stopped it; the side
@@ -189,23 +263,23 @@ extension PumpManager {
     /// The running temp basal at a hand-over. A low or zero one is cancelled and returned to be set again on the other
     /// side. A high one is never set again: cancelled here when `cancellingHigh`, otherwise left running and returned
     /// as `leftRunning` for the phone to cancel once it has the pod, as LoopKit/Loop#2545 does. Both nil when none ran,
-    /// or when the pump didn't take the cancel, which leaves it running as before.
+    /// or when the pump didn't take the cancel, which leaves it running as before. `cancelledAt`: when one was cancelled.
     func handOverTempBasal(
         scheduledRate: Decimal,
         cancellingHigh: Bool
-    ) async -> (resume: UntetheredTempBasal?, leftRunning: UntetheredTempBasal?) {
-        guard case let .tempBasal(dose) = status.basalDeliveryState, dose.endDate > Date() else { return (nil, nil) }
+    ) async -> (resume: UntetheredTempBasal?, leftRunning: UntetheredTempBasal?, cancelledAt: Date?) {
+        guard case let .tempBasal(dose) = status.basalDeliveryState, dose.endDate > Date() else { return (nil, nil, nil) }
         let temp = UntetheredTempBasal(unitsPerHour: dose.unitsPerHour, endsAt: dose.endDate, syncIdentifier: dose.syncIdentifier)
         let isHigh = temp.isHigh(scheduledRate: scheduledRate)
-        if isHigh, !cancellingHigh { return (nil, temp) }
-        guard await cancelTempBasal() == nil else { return (nil, nil) }
-        return (isHigh ? nil : temp, nil)
+        if isHigh, !cancellingHigh { return (nil, temp, nil) }
+        guard await cancelTempBasal() == nil else { return (nil, nil, nil) }
+        return (isHigh ? nil : temp, nil, Date())
     }
 
     /// Cancels whatever temp basal the pod runs, one this controller set or another's.
     func cancelTempBasal() async -> PumpManagerError? {
         await withCheckedContinuation { continuation in
-            enactTempBasal(decisionId: nil, unitsPerHour: 0, for: 0) { continuation.resume(returning: $0) }
+            enactTempBasal(doseId: UUID(), unitsPerHour: 0, for: 0) { continuation.resume(returning: $0) }
         }
     }
 
@@ -215,7 +289,7 @@ extension PumpManager {
               let duration = temp.remainingDuration(at: Date(), supportedDurations: durations)
         else { return nil }
         return await withCheckedContinuation { continuation in
-            enactTempBasal(decisionId: nil, unitsPerHour: temp.unitsPerHour, for: duration) { continuation.resume(returning: $0) }
+            enactTempBasal(doseId: UUID(), unitsPerHour: temp.unitsPerHour, for: duration) { continuation.resume(returning: $0) }
         }
     }
 }
@@ -224,7 +298,7 @@ extension PumpManager {
 /// Everything the watch needs to run the loop: the pump and CGM, therapy settings and 24 h of history.
 struct UntetheredGrant: Codable, Equatable {
     let leaseExpiresAt: Date
-    /// LoopKit `SharedDeviceConfiguration.rawValue`, as binary property lists.
+    /// LoopKit `SharedPluginConfiguration.rawValue`, as binary property lists.
     let pumpConfiguration: Data
     let cgmConfiguration: Data
 
@@ -236,6 +310,8 @@ struct UntetheredGrant: Codable, Equatable {
     let preferences: Preferences
     var dosingMode: DosingMode
     let smoothGlucose: Bool
+    /// c335: what the phone's UKF smoother has learned (its measurement noise), so the watch's continues from it.
+    var ukfState: UnscentedKalmanFilter.PersistedState? = nil
     let units: GlucoseUnits
     let tdd: OrefPipeline.TDDSummary
     /// Without enough days of TDD the dynamic ISF formulas stay off, as on the phone.

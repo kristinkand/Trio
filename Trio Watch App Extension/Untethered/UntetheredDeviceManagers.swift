@@ -19,7 +19,7 @@ let watchPumpManagers: [String: (PumpManager & ExclusiveDeviceControl).Type] = [
     WatchPluginIdentifier.omnipod: OmniPumpManager.self
 ]
 
-let watchCGMManagers: [String: (CGMManager & DeviceConfigurationSharing).Type] = [
+let watchCGMManagers: [String: (CGMManager & PluginConfigurationSharing).Type] = [
     WatchPluginIdentifier.g7: G7CGMManager.self
 ]
 
@@ -41,6 +41,14 @@ func watchCGMSensorProblem(_ manager: CGMManager?, now: Date = Date()) -> WatchS
     if state.isInWarmup { return .warmup }
     if state.hasTemporaryError { return .temporaryIssue }
     return nil
+}
+
+/// The sensor's newest message, when it carries a value the sensor marks unreliable: shown greyed, never used.
+func watchCGMUnreliableReading(_ manager: CGMManager?) -> (date: Date, mgdl: Int)? {
+    guard let g7 = manager as? G7CGMManager, let message = g7.latestReading, !message.hasReliableGlucose,
+          let glucose = message.glucose, let at = g7.latestReadingTimestamp
+    else { return nil }
+    return (at, Int(glucose))
 }
 
 /// On a wake that isn't the sensor's own, the G7's acquisition re-checks itself: a lost Bluetooth
@@ -83,7 +91,7 @@ func watchPumpActivatedAt(_ pump: PumpManager?) -> Date? {
 /// reader's key instead: built here as a plain state, because building the adopted manager to read its state opens a
 /// Bluetooth central, and a second manager's central under the same restore identifier never came up (1 November,
 /// 20:33). Nil for a kit the reader doesn't serve.
-func watchCGMReaderState(_ configuration: SharedDeviceConfiguration) -> [String: Any]? {
+func watchCGMReaderState(_ configuration: SharedPluginConfiguration) -> [String: Any]? {
     guard configuration.managerIdentifier == WatchPluginIdentifier.g7 else { return nil }
     var state = configuration.state
     state["configuredByAnotherController"] = true

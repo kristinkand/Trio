@@ -24,6 +24,13 @@ enum UntetheredAlgorithm {
     /// The phone's `OpenAPS.createProfiles`, `autosense` and `determineBasal`, on the watch's data. Nil when oref
     /// gives no determination.
     static func determine(_ inputs: Inputs) throws -> (Determination, Autosens?)? {
+        try determineWithIOB(inputs).map { ($0.determination, $0.autosens) }
+    }
+
+    /// `determine`, with the loop's IOB and its parts as the phone writes them to `monitor/iob.json` (its first
+    /// entry): c355, 20 December (fourth tester): the watch's statuses had the IOB total only, so LoopFollow showed
+    /// insulin activity 0, and the phone's had its own IOB of the session's start.
+    static func determineWithIOB(_ inputs: Inputs) throws -> (determination: Determination, autosens: Autosens?, iob: IOBEntry?)? {
         let grant = inputs.grant
         let now = inputs.now
         let profilePreferences = OrefPipeline.profilePreferences(
@@ -95,7 +102,31 @@ enum UntetheredAlgorithm {
             clock: now
         ), let deliverAt = determination.deliverAt else { return nil }
         determination.timestamp = deliverAt
-        return (determination, autosens)
+        return (determination, autosens, iob.first.map { iobEntry($0) })
+    }
+
+    /// An oref IOB result in the shape of the phone's `monitor/iob.json` entries.
+    static func iobEntry(_ result: IobResult) -> IOBEntry {
+        IOBEntry(
+            iob: result.iob,
+            activity: result.activity,
+            basaliob: result.basaliob,
+            bolusiob: result.bolusiob,
+            netbasalinsulin: result.netbasalinsulin,
+            bolusinsulin: result.bolusinsulin,
+            iobWithZeroTemp: IOBEntry.WithZeroTemp(
+                iob: result.iobWithZeroTemp.iob,
+                activity: result.iobWithZeroTemp.activity,
+                basaliob: result.iobWithZeroTemp.basaliob,
+                bolusiob: result.iobWithZeroTemp.bolusiob,
+                netbasalinsulin: result.iobWithZeroTemp.netbasalinsulin,
+                bolusinsulin: result.iobWithZeroTemp.bolusinsulin,
+                time: result.iobWithZeroTemp.time
+            ),
+            lastBolusTime: result.lastBolusTime,
+            lastTemp: nil,
+            time: result.time
+        )
     }
 
     // MARK: Glucose
@@ -141,6 +172,27 @@ enum UntetheredAlgorithm {
         else { return TempBasal(duration: 0, rate: 0, temp: .absolute, timestamp: now) }
         let elapsed = Int((now.timeIntervalSince1970 - newest.timestamp.timeIntervalSince1970) / 60)
         return TempBasal(duration: max(0, minutes - elapsed), rate: rate, temp: .absolute, timestamp: now)
+    }
+
+    /// The phone's history once the temp basal it ran was cancelled at `date`: one programmed past that ends there, in
+    /// whole minutes as `historyEvents` stores it. Takes both shapes, the algorithm's and the TDD's.
+    static func endingTempBasals(_ history: [PumpHistoryEvent], at date: Date) -> [PumpHistoryEvent] {
+        history.map { event in
+            guard event.type == .tempBasal || event.type == .tempBasalDuration, event.isScheduledBasal != true,
+                  event.timestamp <= date
+            else { return event }
+            let ran = Int((date.timeIntervalSince(event.timestamp) / 60).rounded())
+            guard max(event.duration ?? 0, event.durationMin ?? 0) > ran else { return event }
+            return PumpHistoryEvent(
+                id: event.id, type: event.type, timestamp: event.timestamp, amount: event.amount,
+                duration: event.duration.map { min($0, ran) }, durationMin: event.durationMin.map { min($0, ran) },
+                rate: event.rate, temp: event.temp, carbInput: event.carbInput, fatInput: event.fatInput,
+                proteinInput: event.proteinInput, note: event.note, isSMB: event.isSMB, isExternal: event.isExternal,
+                isExternalInsulin: event.isExternalInsulin, isScheduledBasal: event.isScheduledBasal,
+                deliveredUnits: event.deliveredUnits, programmedAmount: event.programmedAmount,
+                insulinType: event.insulinType
+            )
+        }
     }
 
     /// As `OpenAPS.fetchOrphanedResumes`: a resume without its suspend in the last day would end a suspension

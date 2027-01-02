@@ -2,6 +2,9 @@ import Foundation
 #if canImport(LoopKit)
     import LoopKit
 #endif
+#if canImport(MockKit)
+    @testable import MockKit
+#endif
 import Testing
 @testable import Trio
 
@@ -194,8 +197,8 @@ import Testing
         _ = phone.phone(.start(grant()), now: t0)
         _ = phone.phone(.received(.prepared, epoch: phone.epoch), now: t0)
         _ = phone.phone(.tick, now: t0 + 131)
-        // no answer to the query: the phone takes the pump back
-        #expect(phone.phone(.tick, now: t0 + 400) == [.takePump])
+        // no answer to the query: the phone takes the pump back, tells the watch to stop and asks for its records (c366)
+        #expect(phone.phone(.tick, now: t0 + 400) == [.send(.revoke), .takePump, .reconcile])
         #expect(phone.phase == .idle)
         #expect(phone.phone(.received(.takeoverComplete(podStatus), epoch: phone.epoch), now: t0 + 401) == [.send(.revoke), .reconcile])
         #expect(phone.phase == .idle)
@@ -430,6 +433,39 @@ import Testing
         #expect(watch.isIdle)
     }
 
+    @Test("foreign session, c337: a watch out of reach costs 30 s, not the full wait, and only after a pod look")
+    func foreignSessionUnreachableWatch() {
+        var phone = UntetheredSession()
+        #expect(phone.phone(.foreignSessionDetected(podStatus), now: t0) == [.send(.statusQuery)])
+        #expect(phone.phone(.foreignQueryUnreachable, now: t0) == [])
+        let wait = UntetheredSession.foreignQueryUnreachableWait
+        #expect(phone.phone(.tick, now: t0 + wait - 1) == [])
+        #expect(phone.phone(.tick, now: t0 + wait + 1) == [.takePump])
+        #expect(phone.isIdle)
+        // the take-back is the silent watch's: a session the watch started meanwhile is revoked, its records come over
+        #expect(phone.unknownWatchSince != nil)
+
+        // a reachable watch keeps the full wait for its answer
+        var reachable = UntetheredSession()
+        _ = reachable.phone(.foreignSessionDetected(podStatus), now: t0)
+        #expect(reachable.phone(.tick, now: t0 + wait + 1) == [])
+
+        // records of a session the phone never knew: the watch had one, so its answer is awaited in full
+        var records = UntetheredSession()
+        _ = records.phone(.watchRecordsSeen(epoch: Int(t0.timeIntervalSince1970) + 5), now: t0)
+        #expect(records.phone(.foreignQueryUnreachable, now: t0) == [])
+        #expect(records.phone(.tick, now: t0 + wait + 1) == [])
+
+        // a new foreign session starts without the earlier one's mark
+        var again = UntetheredSession()
+        _ = again.phone(.foreignSessionDetected(podStatus), now: t0)
+        _ = again.phone(.foreignQueryUnreachable, now: t0)
+        _ = again.phone(.watchHoldsPump(epoch: again.epoch + 1, status: nil), now: t0 + 1)
+        #expect(again.isIdle)
+        _ = again.phone(.foreignSessionDetected(podStatus), now: t0 + 600)
+        #expect(again.phone(.tick, now: t0 + 600 + wait + 1) == [])
+    }
+
     @Test("foreign session: a watch session started after the phone's forced take is adopted, not revoked")
     func foreignSessionLaterWatchStart() {
         var phone = UntetheredSession()
@@ -640,6 +676,14 @@ import Testing
         #expect(abs(NSDecimalNumber(decimal: before - 4).doubleValue) < 0.0001)
     }
 
+    @Test("audit: the history covers the whole span, also past a day") func auditHistoryStart() {
+        let hour: TimeInterval = 3600
+        // a 2-hour session: the last day, which reaches past a temp basal running at its start
+        #expect(UntetheredAudit.historyStart(forSpanFrom: t0 - 2 * hour, now: t0) == t0 - 24 * hour)
+        // a 30-hour session: from 12 hours before its start
+        #expect(UntetheredAudit.historyStart(forSpanFrom: t0 - 30 * hour, now: t0) == t0 - 42 * hour)
+    }
+
     @Test("audit: a finalized temp counts what the pump reported, in proportion where the span cuts it") func auditReportedTemps() {
         var utc = Calendar(identifier: .gregorian)
         utc.timeZone = TimeZone(identifier: "UTC")!
@@ -659,6 +703,44 @@ import Testing
         }
         #expect(abs(expected(from: 0) - 0.15) < 0.0001)
         #expect(abs(expected(from: 2.5) - 0.075) < 0.0001)
+    }
+
+    @Test("audit: seconds between temps of whole-minute length count no scheduled basal (c381)") func auditSecondsBetweenTemps() {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        let midnight = utc.startOfDay(for: t0)
+        // 25 December: temps set every 5 min 15 s, stored as 5 min each; the span starts 10 s after a temp, so a look
+        // once a minute met every 15 s gap and counted a whole minute of schedule
+        let history = (0 ..< 12).map { index in
+            PumpHistoryEvent(
+                id: "t\(index)",
+                type: .tempBasal,
+                timestamp: midnight.addingTimeInterval(Double(index) * 315),
+                amount: 0,
+                duration: 5,
+                deliveredUnits: 0
+            )
+        }
+        let parts = UntetheredAudit.expectedDeliveryParts(
+            from: midnight.addingTimeInterval(10),
+            to: midnight.addingTimeInterval(11 * 315 + 300),
+            history: history,
+            basalProfile: [BasalProfileEntry(start: "00:00", minutes: 0, rate: 1)],
+            bolusDeliveryRate: bolusDeliveryRate,
+            calendar: utc
+        )
+        #expect(parts.scheduledBasal == 0)
+        // a real gap of 2 min is still the schedule's, exactly
+        let gap = [
+            PumpHistoryEvent(id: "a", type: .tempBasal, timestamp: midnight, amount: 0, duration: 5, deliveredUnits: 0),
+            PumpHistoryEvent(id: "b", type: .tempBasal, timestamp: midnight + 420, amount: 0, duration: 5, deliveredUnits: 0)
+        ]
+        let gapParts = UntetheredAudit.expectedDeliveryParts(
+            from: midnight, to: midnight + 720, history: gap,
+            basalProfile: [BasalProfileEntry(start: "00:00", minutes: 0, rate: 3)],
+            bolusDeliveryRate: bolusDeliveryRate, calendar: utc
+        )
+        #expect(abs(NSDecimalNumber(decimal: gapParts.scheduledBasal - 0.1).doubleValue) < 0.0001)
     }
 
     @Test("audit: the verdict leaves the tolerance alone and names the difference") func auditVerdict() {
@@ -703,6 +785,127 @@ import Testing
         #expect(decoded.syncedEpoch == epoch - 1)
     }
 
+    @Test("start: a start without answer tells the watch to stop and opens its history (c366)") func startTimeoutRevokes() {
+        var state = UntetheredPhoneState()
+        _ = state.session.phone(.start(grant()), now: t0)
+        _ = state.session.phone(.received(.prepared, epoch: state.session.epoch), now: t0)
+        _ = state.session.phone(.tick, now: t0 + 131)
+        let effects = state.session.phone(.tick, now: t0 + 400)
+        #expect(effects == [.send(.revoke), .takePump, .reconcile])
+        #expect(state.session.isIdle)
+        #expect(state.session.startStatus == nil, "no start reading from the watch")
+        // the phone's reading at the commit stands in, under the session's own number
+        let commit = UntetheredPodStatus(date: t0, deliveredUnits: 40, reservoir: nil)
+        #expect(state.auditStart() == nil, "nothing to count from without the commit reading")
+        state.commitStatus = UntetheredCommitStatus(epoch: state.session.epoch, status: commit)
+        #expect(state.auditStart()?.status == commit)
+        #expect(state.auditStart()?.provisionalSince == nil, "judged again under its own number once its records are in")
+        // a check after another controller used the pod has no start of the phone's: only the pump comes back
+        var foreign = UntetheredSession()
+        _ = foreign.phone(.foreignSessionDetected(podStatus), now: t0)
+        let wait = UntetheredSession.statusQueryGrace + UntetheredSession.statusQueryResponseTimeout
+        #expect(foreign.phone(.tick, now: t0 + wait + 1) == [.takePump])
+    }
+
+    @Test("smoothing: what the watch's smoother learned goes to the phone in one record (c373)") func smoothingRecord() throws {
+        let state = UnscentedKalmanFilter.PersistedState(learnedR: 42.5, lastProcessedTimestamp: 1_797_000_000_000, sensorSessionId: 3)
+        let record = UntetheredRecord(key: UntetheredRecord.smoothingKey, date: t0, kind: .smoothingLearned(state))
+        let decoded = try JSONDecoder().decode(UntetheredRecord.self, from: JSONEncoder().encode(record))
+        #expect(decoded == record)
+        #expect(UntetheredRecord(key: UntetheredRecord.smoothingKey, date: t0 + 300, kind: .smoothingLearned(state)).key == record.key,
+                "one key: a newer one replaces the older")
+    }
+
+    @Test("remote bolus: insulin the sender couldn't have seen in Nightscout is counted (c372)")
+    func remoteGuardUnknownBoluses() {
+        typealias G = UntetheredRemoteGuard
+        // the fourth tester's breakfast: 3.45 U at 6:52, in Nightscout only 7 minutes later
+        let start = t0 - 3600
+        let breakfast = PumpHistoryEvent(id: "b", type: .bolus, timestamp: t0, amount: 3.45)
+        let history = [breakfast]
+        let waiting: Set<String> = [UntetheredRecord.pumpEventKey("b")]
+        // sent 3 min later, before Nightscout had it: refused
+        let unknown = G.unknownBoluses(history, inNightscoutAt: [:], waiting: waiting, sentAt: t0 + 180, sessionStart: start, now: t0 + 181)
+        #expect(unknown == G.Unknown(units: 3.45, newestDate: t0, newestUnits: 3.45))
+        #expect(G.rejects(unknown, requested: 3.45))
+        // sent after it was in Nightscout: the sender knew, a second bolus goes through
+        let known = G.unknownBoluses(
+            history, inNightscoutAt: ["b": t0 + 10], waiting: waiting, sentAt: t0 + 180, sessionStart: start, now: t0 + 181
+        )
+        #expect(known == nil)
+        #expect(!G.rejects(known, requested: 3.45))
+        // in Nightscout only after it was sent: still unknown to the sender
+        #expect(G.unknownBoluses(
+            history, inNightscoutAt: ["b": t0 + 420], waiting: [], sentAt: t0 + 180, sessionStart: start, now: t0 + 500
+        ) != nil)
+        // taken by the phone before the time was noted (an older build): known
+        #expect(G.unknownBoluses(history, inNightscoutAt: [:], waiting: [], sentAt: t0 + 180, sessionStart: start, now: t0 + 181) == nil)
+        // a small SMB under 20 % of the request doesn't refuse it
+        let smb = PumpHistoryEvent(id: "s", type: .smb, timestamp: t0, amount: 0.2)
+        let small = G.unknownBoluses(
+            [smb], inNightscoutAt: [:], waiting: [UntetheredRecord.pumpEventKey("s")], sentAt: t0 + 60, sessionStart: start, now: t0 + 61
+        )
+        #expect(!G.rejects(small, requested: 2))
+        #expect(G.rejects(small, requested: 1))
+        // before the session: the phone's own, in Nightscout
+        #expect(G.unknownBoluses(history, inNightscoutAt: [:], waiting: waiting, sentAt: t0 + 180, sessionStart: t0 + 1, now: t0 + 181) == nil)
+    }
+
+    @Test("watch mode: the iPhone keeps urgent low, and all its alarms once the watch is quiet (c368)")
+    func phoneAlarmsInWatchMode() {
+        typealias A = UntetheredPhoneAlarms
+        #expect(A.phoneReadingAlarms(watchHasPump: false, watchLastHeard: t0, now: t0) == .all)
+        #expect(A.phoneReadingAlarms(watchHasPump: true, watchLastHeard: t0 - 60, now: t0) == .urgentLowOnly)
+        #expect(A.phoneReadingAlarms(watchHasPump: true, watchLastHeard: t0 - 14 * 60, now: t0) == .urgentLowOnly)
+        #expect(A.phoneReadingAlarms(watchHasPump: true, watchLastHeard: t0 - 15 * 60, now: t0) == .all, "quiet 15 min")
+        #expect(A.phoneReadingAlarms(watchHasPump: true, watchLastHeard: nil, now: t0) == .all, "never heard")
+    }
+
+    @Test("audit: a bolus in the records still running at the take-back is known (c368)") func bolusRunningAtTakeBack() {
+        // Omnipod: 1.5 U per minute, so 3 U takes 2 minutes
+        let rate = 1.5 / 60
+        let bolus = PumpHistoryEvent(id: "b", type: .bolus, timestamp: t0, amount: 3)
+        #expect(UntetheredAudit.bolusRunning(at: t0 + 60, in: [bolus], bolusDeliveryRate: rate))
+        #expect(!UntetheredAudit.bolusRunning(at: t0 + 121, in: [bolus], bolusDeliveryRate: rate))
+        #expect(!UntetheredAudit.bolusRunning(at: t0 - 1, in: [bolus], bolusDeliveryRate: rate), "not yet started")
+        let external = PumpHistoryEvent(id: "e", type: .bolus, timestamp: t0, amount: 3, isExternal: true)
+        #expect(!UntetheredAudit.bolusRunning(at: t0 + 60, in: [external], bolusDeliveryRate: rate))
+        #expect(!UntetheredAudit.bolusRunning(at: t0 + 60, in: [], bolusDeliveryRate: rate), "none in the records: its rest is booked")
+    }
+
+    @Test("audit: an older session's commit reading never starts a later audit (c366)") func staleCommitReading() {
+        var state = UntetheredPhoneState()
+        _ = state.session.phone(.start(grant()), now: t0)
+        let epoch = state.session.epoch
+        state.commitStatus = UntetheredCommitStatus(
+            epoch: epoch,
+            status: UntetheredPodStatus(date: t0, deliveredUnits: 40, reservoir: nil)
+        )
+        _ = state.session.phone(.received(.prepared, epoch: epoch), now: t0)
+        _ = state.session.phone(.received(.takeoverComplete(podStatus), epoch: epoch), now: t0 + 30)
+        _ = state.session.phone(.forceTakeBack, now: t0 + 3600)
+        #expect(state.session.isIdle && state.session.epoch == epoch)
+        // records of a session the phone never knew: a check that keeps the old number
+        _ = state.session.phone(.watchRecordsSeen(epoch: epoch + 1), now: t0 + 7200)
+        #expect(state.session.isCheckingForeignSession)
+        #expect(state.auditStart() == nil, "not from the old session's commit")
+        let wait = UntetheredSession.statusQueryGrace + UntetheredSession.statusQueryResponseTimeout
+        #expect(state.session.phone(.tick, now: t0 + 7200 + wait + 1) == [.takePump])
+        #expect(state.auditStart() == nil)
+    }
+
+    @Test("audit: the pod's total at the commit is kept, and older files still read (c366)") func commitStatusPersistence() throws {
+        var state = UntetheredPhoneState()
+        state.commitStatus = UntetheredCommitStatus(
+            epoch: 7,
+            status: UntetheredPodStatus(date: t0, deliveredUnits: 42.35, reservoir: nil)
+        )
+        let decoded = try JSONDecoder().decode(UntetheredPhoneState.self, from: JSONEncoder().encode(state))
+        #expect(decoded.commitStatus == state.commitStatus)
+        let old = try JSONDecoder().decode(UntetheredPhoneState.self, from: Data(#"{"pumpReturnPending":true}"#.utf8))
+        #expect(old.commitStatus == nil)
+    }
+
     @Test("audit: a return's point survives a relaunch until the complete history judges it") func auditPointPersistence() throws {
         var state = UntetheredPhoneState()
         state.audit = UntetheredAuditPoint(epoch: 7, start: t0, startUnits: 10, end: t0.addingTimeInterval(3600), endUnits: 11.5)
@@ -734,6 +937,32 @@ import Testing
 
         let rising = GlucoseSmoothing.smoothed(series([100, 104, 108, 112, 116, 120]))
         #expect(rising.last!! <= 120 && rising.last!! >= 110)
+    }
+
+    @Test("smoothing (c335): the watch's UKF keeps steady glucose, falls back to raw after a gap, skips a 38")
+    func ukfSmoothing() {
+        func series(_ values: [Int], every minutes: Double = 5) -> [(date: Date?, glucose: Int)] {
+            values.enumerated().map { (date: t0.addingTimeInterval(Double($0.offset) * minutes * 60), glucose: $0.element) }
+        }
+        let steady = GlucoseSmoothing.ukfSmoothed(series(Array(repeating: 120, count: 12)), smoother: UnscentedKalmanFilter())
+        #expect(steady.allSatisfy { $0 == 120 })
+
+        // a 20-minute gap leaves two readings: too few for the filter, so they keep their raw values
+        var gapped = series([100, 110, 120, 130, 140])
+        gapped += [(date: t0.addingTimeInterval(45 * 60), glucose: 150), (date: t0.addingTimeInterval(50 * 60), glucose: 160)]
+        let afterGap = GlucoseSmoothing.ukfSmoothed(gapped, smoother: UnscentedKalmanFilter())
+        #expect(afterGap.suffix(2) == [150, 160])
+        #expect(afterGap.prefix(5).allSatisfy { $0 == nil })
+
+        var withError = series([120, 121, 122, 123, 124, 125])
+        withError[5].glucose = 38
+        #expect(GlucoseSmoothing.ukfSmoothed(withError, smoother: UnscentedKalmanFilter()).last! == nil)
+
+        // what the phone's filter learned goes to the watch in the grant and back out unchanged
+        let state = UnscentedKalmanFilter.PersistedState(learnedR: 36, lastProcessedTimestamp: 1000, sensorSessionId: 2)
+        let restored = UnscentedKalmanFilter()
+        restored.restore(state)
+        #expect(restored.persistedState.learnedR == 36)
     }
 
     @Test("wire: a full day's grant fits an interactive message") func grantSize() throws {
@@ -896,6 +1125,102 @@ import Testing
         #expect(UntetheredAlgorithm.historyTempBasal([], now: t0).duration == 0)
     }
 
+    /// A temp basal as the grant carries it: the algorithm's two rows and the TDD's one.
+    private func tempRows(_ id: String, at start: Date, rate: Decimal, minutes: Int) -> [PumpHistoryEvent] {
+        [
+            PumpHistoryEvent(id: id, type: .tempBasalDuration, timestamp: start, durationMin: minutes),
+            PumpHistoryEvent(id: UntetheredAlgorithm.rateID(id), type: .tempBasal, timestamp: start, rate: rate, temp: .absolute),
+            PumpHistoryEvent(id: id, type: .tempBasal, timestamp: start, amount: rate, duration: minutes)
+        ]
+    }
+
+    @Test("handover: the temp basal the phone cancelled ends there in the watch's copy") func cancelledTempBasalEnds() {
+        let bolus = PumpHistoryEvent(id: "b", type: .bolus, timestamp: t0 + 60, amount: 0.1, duration: 0)
+        let scheduled = PumpHistoryEvent(
+            id: "s", type: .tempBasal, timestamp: t0, amount: 1, duration: 60, isScheduledBasal: true
+        )
+        let earlier = tempRows("e", at: t0 - 600, rate: 0, minutes: 10)
+        let running = tempRows("t", at: t0, rate: 0.3, minutes: 30)
+        let end = t0 + 366
+        let history = earlier + running + [bolus, scheduled]
+
+        let ended = UntetheredAlgorithm.endingTempBasals(history, at: end)
+        #expect(Array(ended.prefix(3)) == earlier)
+        #expect(Array(ended[3 ..< 6]) == tempRows("t", at: t0, rate: 0.3, minutes: 6))
+        #expect(Array(ended.suffix(2)) == [bolus, scheduled])
+        // a commit sent again changes nothing more
+        #expect(UntetheredAlgorithm.endingTempBasals(ended, at: end) == ended)
+        #expect(UntetheredAlgorithm.historyTempBasal(Array(ended[3 ..< 5]), now: end).duration == 0)
+    }
+
+    @Test("handover: a cancelled high temp no longer counts as insulin on board") func cancelledTempBasalIOB() throws {
+        // 1 January 2027, 13:12: 0.2 U/h above the schedule from 13:06 for 30 min, cancelled by the phone after 6 min;
+        // the watch's first loop at 13:15 counted it to then, 0.05 U too much for the whole session
+        let history = Array(tempRows("t", at: t0 - 9 * 60, rate: 1.2, minutes: 30).prefix(2))
+        let before = try #require(try iob(history))
+        let after = try #require(try iob(UntetheredAlgorithm.endingTempBasals(history, at: t0 - 3 * 60)))
+        #expect(before > 0.04)
+        #expect(after == 0)
+    }
+
+    private func iob(_ history: [PumpHistoryEvent]) throws -> Decimal? {
+        let grant = grant()
+        let glucose = (0 ..< 288).map { index -> BloodGlucose in
+            let date = t0.addingTimeInterval(Double(-index) * 300)
+            return BloodGlucose(
+                sgv: 120, direction: .flat, date: Decimal(Int(date.timeIntervalSince1970 * 1000)),
+                dateString: date, unfiltered: 120, glucose: 120, type: "sgv"
+            )
+        }
+        var autosens = Autosens(ratio: 1, newisf: nil)
+        autosens.timestamp = t0
+        return try UntetheredAlgorithm.determine(UntetheredAlgorithm.Inputs(
+            grant: grant, pumpHistory: history, glucose: glucose, carbs: [], tempTargets: [], activeTempTarget: nil,
+            override: nil, autosens: autosens, tdd: grant.tdd, hasSufficientTDD: true,
+            currentTemp: TempBasal(duration: 0, rate: 0, temp: .absolute, timestamp: t0),
+            supportedBasalRates: (0 ... 60).map { Decimal($0) * 0.05 }, now: t0
+        ))?.0.iob
+    }
+
+    @Test("handover: a commit without the cancel time still reads") func commitWithoutCancelTime() throws {
+        var commit = UntetheredHandover(pumpConfiguration: Data([3]), tempBasal: nil)
+        commit.tempBasalCancelledAt = t0
+        let encoded = try JSONEncoder().encode(commit)
+        #expect(try JSONDecoder().decode(UntetheredHandover.self, from: encoded) == commit)
+        var fields = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        fields["tempBasalCancelledAt"] = nil
+        let older = try JSONDecoder().decode(
+            UntetheredHandover.self, from: JSONSerialization.data(withJSONObject: fields)
+        )
+        #expect(older.tempBasalCancelledAt == nil && older.pumpConfiguration == Data([3]))
+    }
+
+    #if canImport(MockKit)
+    @Test("handover: a refused cancel sends no time", arguments: [0.3, 0.0]) func cancelTime(rate: Double) async throws {
+        let pump = MockPumpManager()
+        let none = await pump.handOverTempBasal(scheduledRate: 0.1, cancellingHigh: true)
+        #expect(none.cancelledAt == nil && none.resume == nil)
+
+        #expect(await withCheckedContinuation { continuation in
+            pump.enactTempBasal(doseId: UUID(), unitsPerHour: rate, for: 30 * 60) {
+                continuation.resume(returning: $0 == nil)
+            }
+        })
+        // the pump refuses the cancel: the temp basal runs on, and the watch must keep counting it
+        pump.state.tempBasalEnactmentShouldError = true
+        let refused = await pump.handOverTempBasal(scheduledRate: 0.1, cancellingHigh: true)
+        #expect(refused.cancelledAt == nil && refused.resume == nil)
+
+        pump.state.tempBasalEnactmentShouldError = false
+        let start = Date()
+        let taken = await pump.handOverTempBasal(scheduledRate: 0.1, cancellingHigh: true)
+        let cancelledAt = try #require(taken.cancelledAt)
+        #expect(cancelledAt >= start && cancelledAt <= Date())
+        // a low one goes on with the watch, a high one doesn't
+        #expect((taken.resume != nil) == (rate <= 0.1))
+    }
+    #endif
+
     #if canImport(LoopKit)
     @Test("algorithm: pump events in the algorithm's shape and the TDD's") func pumpEventShapes() {
         // in the past: events from the future are booked at the current time
@@ -904,7 +1229,7 @@ import Testing
             date: start,
             dose: DoseEntry(
                 type: .tempBasal, startDate: start, endDate: start + 30 * 60, value: 2, unit: .unitsPerHour,
-                decisionId: nil, deliveredUnits: 0.6, syncIdentifier: "t"
+                deliveredUnits: 0.6, syncIdentifier: "t"
             ),
             raw: Data([1]),
             title: "temp",
@@ -922,7 +1247,7 @@ import Testing
         let bolus = NewPumpEvent(
             date: start,
             dose: DoseEntry(
-                type: .bolus, startDate: start, value: 1.27, unit: .units, decisionId: nil, deliveredUnits: 1.27,
+                type: .bolus, startDate: start, value: 1.27, unit: .units, deliveredUnits: 1.27,
                 automatic: false
             ),
             raw: Data([2]),

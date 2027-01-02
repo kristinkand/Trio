@@ -26,7 +26,15 @@ struct UntetheredStatusView: View {
     private var data: UntetheredWatchData { manager.data }
     private var phase: UntetheredSession.Phase { data.session.phase }
     private var unsynced: Int { data.pending.values.reduce(0) { $0 + $1.count } }
-    private var isPhoneReachable: Bool { WatchState.shared.isReachable }
+    // c391: a phone with its Bluetooth off is heard but can't reach the pod: as good as not there
+    private var isPhoneReachable: Bool { WatchState.shared.isReachable && !WatchPhoneSigns.shared.phoneCantReachDevices }
+
+    /// c391: a hand-back to a phone that said its Bluetooth is off asks first; it can't take the pump until it's on
+    private var handBackTitle: Text {
+        WatchPhoneSigns.shared.phoneCantReachDevices
+            ? Text("The iPhone said its Bluetooth is off, so it can't take the pump until it's on. Hand back anyway?")
+            : Text("Hand the pump back to the phone?")
+    }
 
     var body: some View {
         // by the second while a start is under way, so its seconds count up
@@ -47,6 +55,17 @@ struct UntetheredStatusView: View {
                         card(tint: .orange) {
                             Label(error, systemImage: "exclamationmark.triangle.fill")
                                 .font(.footnote)
+                        }
+                    }
+                    if let since = manager.nightscoutNoteSince(now: context.date) {
+                        card(tint: .orange) {
+                            Label(
+                                String(
+                                    localized: "Nightscout not reached since \(since.formatted(date: .omitted, time: .shortened)): followers see no new data. On a weak Wi-Fi, switching Wi-Fi off lets the watch use cellular."
+                                ),
+                                systemImage: "icloud.slash"
+                            )
+                            .font(.footnote)
                         }
                     }
                     if manager.isActive, let since = manager.readingsFromPhoneSince {
@@ -95,11 +114,11 @@ struct UntetheredStatusView: View {
         .confirmationDialog("Pair the watch with the sensor again?", isPresented: $confirmPairAgain) {
             Button("Pair Again", role: .destructive) { manager.pairSensorAgain() }
         }
-        .confirmationDialog("Hand the pump back to the phone?", isPresented: $confirmEnd) {
+        .confirmationDialog(handBackTitle, isPresented: $confirmEnd) {
             Button("Hand Back") { manager.end() }
         }
         .confirmationDialog(
-            "Start from the phone's copy of \(Int((manager.standingGrantAge ?? 0) / 60)) min ago? Only if the phone is off or out of reach; it stops dosing once it hears from the watch.",
+            "Start from the phone's copy of \(Int((manager.standingGrantAge ?? 0) / 60)) min ago? Only if the phone is off, out of reach or its Bluetooth is off; it stops dosing once it hears from the watch.",
             isPresented: $confirmStartWithoutPhone
         ) {
             Button("Start Without Phone") { manager.startWithoutPhone() }
@@ -222,6 +241,12 @@ struct UntetheredStatusView: View {
         case .idle:
             if unsynced > 0 {
                 return ("arrow.triangle.2.circlepath", .blue, "Syncing History", "\(unsynced) entries on the way to the phone")
+            }
+            // the header agrees with the checklist below (14 December, second tester: “can take over” over a sensor
+            // the watch hadn't read yet after its pairing)
+            if UntetheredWatchManager.sensorNotPaired != nil {
+                return ("applewatch.slash", .secondary, "Phone in Charge",
+                        "The watch can take over once it reads the sensor itself")
             }
             return ("applewatch.slash", .secondary, "Phone in Charge", "The watch can take over pump and sensor")
         }
@@ -462,10 +487,15 @@ struct UntetheredStatusView: View {
 /// deleted, and a meter's BG added while untethered; both reach the phone with the rest of the history.
 struct UntetheredHistoryView: View {
     let manager: UntetheredWatchManager
-    /// Picked in the bottom bar.
-    @State private var kind = Kind.glucose
+    /// Picked in the bottom bar; IOB and COB on the main page open it on insulin and carbs (after dnzxy's watch mode).
+    @State private var kind: Kind
 
-    enum Kind: CaseIterable {
+    init(manager: UntetheredWatchManager, kind: Kind = .glucose) {
+        self.manager = manager
+        _kind = State(initialValue: kind)
+    }
+
+    enum Kind: CaseIterable, Hashable {
         case glucose
         case carbs
         case insulin
@@ -538,7 +568,9 @@ struct UntetheredHistoryView: View {
         ForEach(entries, id: \.self) { entry in
             let shown = row(
                 entry.actualDate ?? entry.createdAt,
-                Text("\(entry.carbs.formatted(.number.precision(.fractionLength(0)))) g").foregroundStyle(.orange)
+                Text("\(entry.carbs.formatted(.number.precision(.fractionLength(0)))) g").foregroundStyle(.orange),
+                detail: fatProtein(entry),
+                fromPhone: isFromPhone(entry.actualDate ?? entry.createdAt)
             )
             // an entry with fat or protein is edited on the phone: its carb equivalents go with it
             Group {
@@ -556,32 +588,103 @@ struct UntetheredHistoryView: View {
         }
     }
 
-    @ViewBuilder private var insulinRows: some View {
+    private struct HourGroup: Identifiable {
+        let hour: Date
+        var events: [PumpHistoryEvent]
+        var id: Date { hour }
+    }
+
+    /// Newest first, grouped by the hour, as dnzxy's watch history shows them.
+    private var insulinGroups: [HourGroup] {
         let events = manager.data.pumpHistory
             .filter { [.bolus, .smb, .tempBasal, .pumpSuspend, .pumpResume].contains($0.type) && $0.timestamp >= since }
             .sorted { $0.timestamp > $1.timestamp }
-        if events.isEmpty { Text("No insulin").foregroundStyle(.secondary) }
-        ForEach(events, id: \.id) { event in
-            row(event.timestamp, Text(describe(event)).foregroundStyle(.blue))
+        var groups: [HourGroup] = []
+        for event in events {
+            let hour = Calendar.current.dateInterval(of: .hour, for: event.timestamp)?.start ?? event.timestamp
+            if groups.last?.hour == hour {
+                groups[groups.count - 1].events.append(event)
+            } else {
+                groups.append(HourGroup(hour: hour, events: [event]))
+            }
+        }
+        return groups
+    }
+
+    @ViewBuilder private var insulinRows: some View {
+        let groups = insulinGroups
+        if groups.isEmpty { Text("No insulin").foregroundStyle(.secondary) }
+        ForEach(groups) { group in
+            Section {
+                ForEach(group.events, id: \.id) { event in
+                    row(
+                        event.timestamp,
+                        Text(describe(event)).foregroundStyle(.blue),
+                        detail: tempBasalEnd(event),
+                        fromPhone: isFromPhone(event.timestamp)
+                    )
+                }
+            } header: {
+                Text(group.hour.formatted(date: .omitted, time: .shortened))
+            }
         }
     }
 
-    private func row(_ date: Date, _ value: Text) -> some View {
-        HStack {
-            Text(date, style: .time).font(.footnote).foregroundStyle(.secondary)
-            Spacer()
-            value
+    /// Before the session began: the phone's record, taken over with the pump.
+    private func isFromPhone(_ date: Date) -> Bool {
+        let epoch = manager.data.session.epoch
+        return epoch > 0 && date < Date(timeIntervalSince1970: TimeInterval(epoch))
+    }
+
+    /// A temp basal's planned end, from its duration record.
+    private func tempBasalEnd(_ event: PumpHistoryEvent) -> String? {
+        guard event.type == .tempBasal,
+              let minutes = manager.data.pumpHistory
+              .first(where: { $0.type == .tempBasalDuration && $0.timestamp == event.timestamp })?.durationMin,
+              minutes > 0
+        else { return nil }
+        let end = event.timestamp.addingTimeInterval(Double(minutes) * 60)
+        return String(localized: "to \(end.formatted(date: .omitted, time: .shortened))", comment: "Watch history: temp basal end")
+    }
+
+    private func fatProtein(_ entry: CarbsEntry) -> String? {
+        let parts = [
+            (entry.fat ?? 0) > 0 ? String(localized: "Fat \((entry.fat ?? 0).formatted(.number.precision(.fractionLength(0)))) g") : nil,
+            (entry.protein ?? 0) > 0
+                ? String(localized: "Protein \((entry.protein ?? 0).formatted(.number.precision(.fractionLength(0)))) g") : nil
+        ].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// The time, with an iPhone symbol for the phone's records from before the session; a detail line below.
+    private func row(_ date: Date, _ value: Text, detail: String? = nil, fromPhone: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack {
+                if fromPhone {
+                    Image(systemName: "iphone").font(.caption2).foregroundStyle(.secondary)
+                        .accessibilityLabel(Text("From iPhone"))
+                }
+                Text(date, style: .time).font(.footnote).foregroundStyle(.secondary)
+                Spacer()
+                value
+            }
+            if let detail {
+                Text(detail).font(.caption2).foregroundStyle(.secondary)
+            }
         }
+        .accessibilityElement(children: .combine)
     }
 
     private func describe(_ event: PumpHistoryEvent) -> String {
         switch event.type {
         case .bolus,
              .smb:
-            let units = String(format: "%.2f U", NSDecimalNumber(decimal: event.amount ?? 0).doubleValue)
-            return (event.isSMB ?? false) ? "SMB " + units : "Bolus " + units
+            let units = String(format: "%.2f", NSDecimalNumber(decimal: event.amount ?? 0).doubleValue)
+            return event.type == .smb || (event.isSMB ?? false)
+                ? String(localized: "SMB \(units) U") : String(localized: "Bolus \(units) U")
         case .tempBasal:
-            return String(format: "Temp %.2f U/h", NSDecimalNumber(decimal: event.rate ?? 0).doubleValue)
+            let rate = String(format: "%.2f", NSDecimalNumber(decimal: event.rate ?? 0).doubleValue)
+            return String(localized: "Temp \(rate) U/h")
         case .pumpSuspend: return String(localized: "Suspended")
         case .pumpResume: return String(localized: "Resumed")
         default: return event.type.rawValue
@@ -861,7 +964,15 @@ struct UntetheredGlanceView: View {
                         row(0, now: context.date)
                         middle(now: context.date, height: middleHeight(screen: screen.size.height))
                         row(1, now: context.date)
-                        if !isLuminanceReduced {
+                        if let since = manager.nightscoutNoteSince(now: context.date) {
+                            // c354: in the hint's place, as the wearer may never open the full app
+                            Text(
+                                "Nightscout ✕ since \(since.formatted(date: .omitted, time: .shortened))",
+                                comment: "Minimal screen: the watch's uploads to Nightscout have failed since this time"
+                            )
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.loopYellow)
+                        } else if !isLuminanceReduced {
                             Text("Tap for Trio", comment: "Hint at the bottom of Extended Watch Mode's minimal screen")
                                 .font(.system(size: 10))
                                 .foregroundStyle(Self.dim)
@@ -1266,9 +1377,10 @@ struct WatchModeSheet: View {
 
     private var data: UntetheredWatchData { manager.data }
     private var phase: UntetheredSession.Phase { data.session.phase }
-    private var isPhoneReachable: Bool { WatchState.shared.isReachable }
+    // c391: a phone with its Bluetooth off is heard but can't reach the pod: as good as not there
+    private var isPhoneReachable: Bool { WatchState.shared.isReachable && !WatchPhoneSigns.shared.phoneCantReachDevices }
     /// For a start: a link that keeps dropping still lets one through.
-    private var isPhoneNearby: Bool { WatchState.shared.wasReachableRecently }
+    private var isPhoneNearby: Bool { WatchState.shared.wasReachableRecently && !WatchPhoneSigns.shared.phoneCantReachDevices }
     /// No phone nearby, but the phone's copy is good to start from and the watch knows its pod.
     private var startsWithoutPhone: Bool {
         !isPhoneReachable && WatchState.shared.allowUntetheredStartWithoutPhone
@@ -1359,6 +1471,12 @@ struct WatchModeSheet: View {
                 String(localized: "iPhone"),
                 String(localized: "The link keeps dropping. Keep both close: the start waits for it.")
             )
+        } else if WatchPhoneSigns.shared.phoneCantReachDevices, startsWithoutPhone, let age = manager.standingGrantAge {
+            line(
+                ok: nil,
+                String(localized: "iPhone"),
+                String(localized: "Its Bluetooth is off. Starts from its copy of \(Int(age / 60)) min ago; it stops dosing once it hears from the watch.")
+            )
         } else if startsWithoutPhone, let age = manager.standingGrantAge {
             line(
                 ok: nil,
@@ -1376,7 +1494,7 @@ struct WatchModeSheet: View {
         if let battery = UntetheredWatchManager.batteryTooLow {
             line(ok: false, String(localized: "Battery"), battery)
         } else {
-            line(ok: true, String(localized: "Battery"), String(localized: "Enough for a start."))
+            line(ok: true, String(localized: "Battery"), "\(Int(WKInterfaceDevice.current().batteryLevel * 100)) %")
         }
         if let mismatch = manager.versionMismatch {
             line(ok: false, String(localized: "Trio"), mismatch)
@@ -1387,7 +1505,9 @@ struct WatchModeSheet: View {
         if let at = data.lastLoopDate {
             line(ok: true, String(localized: "Loop"), String(localized: "Last at \(at.formatted(date: .omitted, time: .shortened))."))
         }
-        if !isPhoneReachable {
+        if WatchPhoneSigns.shared.phoneCantReachDevices {
+            line(ok: nil, String(localized: "iPhone"), String(localized: "Its Bluetooth is off: hand back once it's on."))
+        } else if !isPhoneReachable {
             line(ok: nil, String(localized: "iPhone"), String(localized: "Not nearby: hand back once it is."))
         }
     }

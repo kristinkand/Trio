@@ -6,6 +6,8 @@ enum WatchMessageKeys {
     static let chartCarbs = "chartCarbs"
     /// Boluses of the last 24 hours: `["date": seconds since 1970, "smb": Bool]`, for the watch chart's markers.
     static let chartBoluses = "chartBoluses"
+    /// The carb entries' grams, parallel to `chartCarbs`, for the markers' sizes. Boluses carry `"amount"` (U).
+    static let chartCarbAmounts = "chartCarbAmounts"
     /// IOB and COB at each loop of the last 24 hours: `["date": seconds since 1970, "iob": U, "cob": g]`, for the
     /// watch chart's scrub line, as the phone's chart shows them.
     static let chartIobCob = "chartIobCob"
@@ -98,9 +100,20 @@ enum WatchMessageKeys {
     static let phoneOwnGlucoseDate = "phoneOwnGlucoseDate"
     /// When the phone last enacted a temp basal or bolus: with its own readings, what tells the watch the phone loops.
     static let phoneLastDoseDate = "phoneLastDoseDate"
+    /// c391: the iPhone's Bluetooth is off for Trio, so it reaches neither pod nor sensor. Control Center's button keeps
+    /// the watch link, so the watch still hears a phone that can't loop.
+    static let phoneBluetoothOff = "phoneBluetoothOff"
     /// While the watch has the pump: the phone's own newest reading (date, mg/dL, direction), for a session whose
     /// own sensor link failed.
     static let untetheredPhoneReading = "untetheredPhoneReading"
+    /// The newest G7 reading the sensor marked unreliable (mg/dL and date): shown greyed with a warning, never used.
+    static let unsureGlucoseMgdl = "unsureGlucoseMgdl"
+    static let unsureGlucoseDate = "unsureGlucoseDate"
+    /// The flagged readings of the last 24 h, as [["mgdl": Int, "date": TimeInterval]]: the watch chart's hollow
+    /// orange dots.
+    static let unsureGlucoseValues = "unsureGlucoseValues"
+    /// Whether the phone's "Show Unreliable Sensor Readings" is on: the watch shows its own only then.
+    static let showUnreliableG7 = "showUnreliableG7"
     /// The watch app's push token, from the watch: the phone uploads it with its own so a remote command can also go
     /// straight to the watch while it has the pump.
     static let watchPushToken = "watchPushToken"
@@ -114,7 +127,11 @@ enum WatchMessageKeys {
     static let pumpName = "pumpName"
     static let pumpReservoir = "pumpReservoir"
     static let pumpBatteryPercent = "pumpBatteryPercent"
-    /// What a start without the iPhone needs, as the watch sees it (`readinessReport`), sent when it changes.
+    /// The watch's own battery (percent, charging, date), for the phone's device status upload.
+    static let watchBattery = "watchBattery"
+    /// c336: the watch's newest loop in watch mode (date, session, temp, SMB, IOB), in the application context.
+    static let untetheredLoopHeartbeat = "untetheredLoopHeartbeat"
+    /// With the battery: what a start without the iPhone needs, as the watch sees it (`readinessReport`).
     static let watchReadiness = "watchReadiness"
     static let pumpExpiresAt = "pumpExpiresAt"
     static let pumpActivatedAt = "pumpActivatedAt"
@@ -160,6 +177,11 @@ enum WatchMessageKeys {
     static let watchSensorConfiguration = "watchSensorConfiguration"
     /// The CGM's Read on Apple Watch; independent of whether the phone's CGM manager is loaded yet.
     static let watchReadsSensor = "watchReadsSensor"
+    static let watchNightscout = "watchNightscout"
+    /// Phone to watch: Settings › Apple Watch › Watch Battery to Nightscout.
+    static let watchBatteryToNightscout = "watchBatteryToNightscout"
+    /// Phone to watch (c309): the iPhone's battery {percent, charging, date}, for the watch's own Nightscout status.
+    static let phoneBattery = "phoneBattery"
     /// mg/dL bounds, target and color scheme the watch colors its own readings by.
     static let glucoseRangeLow = "glucoseRangeLow"
     static let glucoseRangeHigh = "glucoseRangeHigh"
@@ -169,6 +191,10 @@ enum WatchMessageKeys {
     static let glucoseAlarmUrgentLow = "glucoseAlarmUrgentLow"
     static let glucoseAlarmLow = "glucoseAlarmLow"
     static let glucoseAlarmHigh = "glucoseAlarmHigh"
+    /// Glucose Alarms › Strong High Alarm on Watch, with its hours in minutes after midnight.
+    static let strongHighWatch = "strongHighWatch"
+    static let strongHighFromMinute = "strongHighFromMinute"
+    static let strongHighUntilMinute = "strongHighUntilMinute"
     static let isForecastCone = "isForecastCone"
     static let forecastData = "forecastData"
     static let forecastStartDate = "forecastStartDate"

@@ -68,11 +68,7 @@ extension Home {
         )) var latestTempTarget: FetchedResults<TempTargetStored>
 
         var historySFSymbol: String {
-            if #available(iOS 17.0, *) {
-                return "book.pages"
-            } else {
-                return "book"
-            }
+            "book.pages"
         }
 
         @ViewBuilder func mainChart(geo: GeometryProxy) -> some View {
@@ -226,13 +222,7 @@ extension Home {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 bottomControls()
             }
-            .background {
-                ZStack {
-                    appState.trioBackgroundColor(for: colorScheme)
-                    UntetheredHomeTint(manager: resolver.resolve(UntetheredPhoneManager.self)!)
-                }
-                .ignoresSafeArea()
-            }
+            .background(appState.trioBackgroundColor(for: colorScheme))
             .onReceive(
                 resolver.resolve(AlertPermissionsChecker.self)!.$notificationsDisabled,
                 perform: {
@@ -337,12 +327,15 @@ extension Home {
             )
             .sheet(isPresented: $state.shouldDisplayPumpSetupSheet) {
                 if let pumpManager = state.provider.apsManager.pumpManager {
-                    PumpConfig.PumpSettingsView(
-                        pumpManager: pumpManager,
-                        bluetoothManager: state.provider.apsManager.bluetoothManager!,
-                        completionDelegate: state,
-                        setupDelegate: state
-                    )
+                    // c333: the pod's settings only once the iPhone has the pump
+                    UntetheredPumpSettingsGate(manager: resolver.resolve(UntetheredPhoneManager.self)!) {
+                        PumpConfig.PumpSettingsView(
+                            pumpManager: pumpManager,
+                            bluetoothManager: state.provider.apsManager.bluetoothManager!,
+                            completionDelegate: state,
+                            setupDelegate: state
+                        )
+                    }
                 } else if let pumpEntry = state.setupPumpEntry {
                     PumpConfig.PumpSetupView(
                         pumpEntry: pumpEntry,

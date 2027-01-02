@@ -42,13 +42,9 @@ import WidgetKit
     var lastLoopDate: Date?
     var overridePresets: [OverridePresetWatch] = []
     var tempTargetPresets: [TempTargetPresetWatch] = []
-    var snoozeUntilDate: Date = .distantPast {
-        // the watch's own booked alarms follow a snooze set on either device
-        didSet {
-            guard snoozeUntilDate != oldValue else { return }
-            DispatchQueue.main.async { UntetheredWatchManager.shared.rebookAlarmsForSnooze() }
-        }
-    }
+    /// Silences the glucose alarms but urgent low. c366: the booked Not Looping and No Sensor Readings alarms no longer
+    /// follow it (Dan's review, 22 December, finding 3).
+    var snoozeUntilDate: Date = .distantPast
 
     // Devices page (PeripheralsView): pump and sensor lifetime from the phone; nil where the hardware reports none
     var pumpName: String?
@@ -160,7 +156,7 @@ import WidgetKit
         didSet { UserDefaults.standard.set(untetheredMode, forKey: WatchMessageKeys.untetheredModeWatch) }
     }
     /// Persisted so a relaunched watch app does not show restricted actions before the phone sends fresh state
-    var watchUsageMode: WatchUsageMode =
+    var watchUsageMode =
         WatchUsageMode(rawValue: UserDefaults.standard.string(forKey: WatchMessageKeys.watchUsageMode) ?? "") ?? .companion {
         didSet { UserDefaults.standard.set(watchUsageMode.rawValue, forKey: WatchMessageKeys.watchUsageMode) }
     }
@@ -189,6 +185,20 @@ import WidgetKit
     var forecastLines: [String: [Double]] = [:] // "iob" / "cob" / "uam" / "zt" -> values
     /// Boluses and carbs on the chart, untethered only: the watch has its own history then.
     var treatmentMarkers: [WatchTreatmentMarker] = []
+
+    /// Glucose Alarms › Strong High Alarm on Watch and its hours (minutes after midnight), as the phone last sent them;
+    /// kept, so they hold while the phone is away.
+    var strongHighOn: Bool = UserDefaults.standard.bool(forKey: WatchMessageKeys.strongHighWatch) {
+        didSet { UserDefaults.standard.set(strongHighOn, forKey: WatchMessageKeys.strongHighWatch) }
+    }
+
+    var strongHighFromMinute: Int = UserDefaults.standard.object(forKey: WatchMessageKeys.strongHighFromMinute) as? Int ?? 7 * 60 {
+        didSet { UserDefaults.standard.set(strongHighFromMinute, forKey: WatchMessageKeys.strongHighFromMinute) }
+    }
+
+    var strongHighUntilMinute: Int = UserDefaults.standard.object(forKey: WatchMessageKeys.strongHighUntilMinute) as? Int ?? 21 * 60 {
+        didSet { UserDefaults.standard.set(strongHighUntilMinute, forKey: WatchMessageKeys.strongHighUntilMinute) }
+    }
 
     /// Settings › Apple Watch › Allow Start Without iPhone, as the phone last sent it; kept, so it holds while the
     /// phone is away. Off until the phone says otherwise.
@@ -253,6 +263,72 @@ import WidgetKit
     /// The current glucose is the watch's own reading (untethered mode), not the phone's.
     var currentGlucoseIsWatchOwn = false
 
+    /// The newest G7 reading the sensor marked unreliable ("Brief sensor issue"), from the phone, the watch's own
+    /// reader or untethered mode: shown greyed with a warning sign while newer than the last reliable reading,
+    /// never looped on or alarmed on.
+    var unsureGlucoseMgdl: Int?
+    var unsureGlucoseDate: Date?
+
+    /// The phone's "Show Unreliable Sensor Readings"; kept, so the watch's own reader and untethered mode follow it
+    /// while the phone is away. Off unless the phone said otherwise.
+    var showsUnreliableG7 = UserDefaults.standard.bool(forKey: WatchMessageKeys.showUnreliableG7) {
+        didSet {
+            UserDefaults.standard.set(showsUnreliableG7, forKey: WatchMessageKeys.showUnreliableG7)
+            if !showsUnreliableG7 {
+                unsureGlucoseMgdl = nil
+                unsureGlucoseDate = nil
+                unsureGlucoseHistory = []
+            }
+        }
+    }
+
+    func noteUnsureGlucose(mgdl: Int, date: Date) {
+        DispatchQueue.main.async {
+            guard self.showsUnreliableG7 else { return }
+            self.addUnsureGlucose([(date: date, mgdl: mgdl)])
+            guard date > (self.unsureGlucoseDate ?? .distantPast) else { return }
+            self.unsureGlucoseMgdl = mgdl
+            self.unsureGlucoseDate = date
+        }
+    }
+
+    /// The flagged readings of the last 24 h, oldest first, from the phone, the watch's own reader or untethered
+    /// mode: the chart's hollow orange dots. Kept across relaunches.
+    var unsureGlucoseHistory: [(date: Date, mgdl: Int)] = WatchState.loadUnsureGlucoseHistory() {
+        didSet {
+            let saved = unsureGlucoseHistory.map { [$0.date.timeIntervalSince1970, Double($0.mgdl)] }
+            UserDefaults.standard.set(saved, forKey: Self.unsureGlucoseHistoryKey)
+        }
+    }
+
+    private static let unsureGlucoseHistoryKey = "unsureGlucoseHistory"
+
+    private static func loadUnsureGlucoseHistory() -> [(date: Date, mgdl: Int)] {
+        guard UserDefaults.standard.bool(forKey: WatchMessageKeys.showUnreliableG7),
+              let saved = UserDefaults.standard.array(forKey: unsureGlucoseHistoryKey) as? [[Double]]
+        else { return [] }
+        let now = Date()
+        return saved.compactMap { pair -> (date: Date, mgdl: Int)? in
+            guard pair.count == 2 else { return nil }
+            let date = Date(timeIntervalSince1970: pair[0])
+            return now.timeIntervalSince(date) < 24 * 60 * 60 ? (date: date, mgdl: Int(pair[1])) : nil
+        }
+    }
+
+    /// Adds readings not already there within a minute; drops those older than 24 h. On the main queue.
+    private func addUnsureGlucose(_ new: [(date: Date, mgdl: Int)]) {
+        let now = Date()
+        var merged = unsureGlucoseHistory.filter { now.timeIntervalSince($0.date) < 24 * 60 * 60 }
+        for reading in new where now.timeIntervalSince(reading.date) < 24 * 60 * 60 {
+            guard !merged.contains(where: { abs($0.date.timeIntervalSince(reading.date)) < 60 }) else { continue }
+            merged.append(reading)
+        }
+        merged.sort { $0.date < $1.date }
+        guard merged.count != unsureGlucoseHistory.count || merged.last?.date != unsureGlucoseHistory.last?.date
+        else { return }
+        unsureGlucoseHistory = merged
+    }
+
     /// Kept, so the lines and the time-in-range bar stay while the phone is away and after a relaunch.
     var chartLowMgDL: Double? = UserDefaults.standard.object(forKey: "chartLowMgDL") as? Double {
         didSet { UserDefaults.standard.set(chartLowMgDL, forKey: "chartLowMgDL") }
@@ -277,6 +353,17 @@ import WidgetKit
     var acknowledgmentMessage: String = ""
     var shouldNavigateToRoot: Bool = true
     var pendingBolusOverride: PendingBolusOverride?
+    /// The carbs logged with the entry whose bolus may still ask to be confirmed: they are saved at once, before the
+    /// bolus, so the question and its Cancel say so (c344; second tester, 19 December: Cancel twice on a max IOB
+    /// question, the meal entered again each time, 3 × 40 g).
+    var pendingBolusCarbs: Int {
+        get { pendingBolusCarbsSet.map { Date().timeIntervalSince($0.at) < 120 ? $0.grams : 0 } ?? 0 }
+        set { pendingBolusCarbsSet = newValue > 0 ? (newValue, Date()) : nil }
+    }
+
+    /// c350: set with its time, as only Cancel cleared it: a later question, after this bolus went through, would
+    /// have named this meal's carbs (code review, 20 December). An entry's question comes within 2 minutes.
+    @ObservationIgnored private var pendingBolusCarbsSet: (grams: Int, at: Date)?
     @ObservationIgnored private var acknowledgmentTimeoutWorkItem: DispatchWorkItem?
 
     /// Long enough for a pump to accept a bolus, short enough that the user isn't left guessing
@@ -335,12 +422,21 @@ import WidgetKit
     )
 
     /// Debounce only in the foreground.
-    private var isAppActive = false
+    private(set) var isAppActive = false
 
     /// A flag to tell the UI we’re still updating.
     var showSyncingAnimation: Bool = false
 
     var deviceType = WatchSize.current
+
+    /// Cached from the phone so the setting still applies while the phone is away.
+    /// Settings › Apple Watch › Watch Battery to Nightscout, as the phone last sent it.
+    var watchBatteryToNightscout: Bool = UserDefaults.standard.bool(forKey: WatchMessageKeys.watchBatteryToNightscout) {
+        didSet { UserDefaults.standard.set(watchBatteryToNightscout, forKey: WatchMessageKeys.watchBatteryToNightscout) }
+    }
+
+    /// c309: the iPhone's battery as it last sent it, for the watch's own Nightscout status.
+    @ObservationIgnored var phoneBattery: (percent: Int, charging: Bool, at: Date)?
 
     /// The last CGM export from the phone. Persisted so the link comes back after watchOS ends the app while the phone
     /// is away; `watchReadsSensor` controls whether the watch uses it.
@@ -737,7 +833,9 @@ import WidgetKit
         .sorted { $0.date < $1.date }
     }
 
-    func session(_: WCSession, didFinish _: WCSessionUserInfoTransfer, error: (any Error)?) {
+    func session(_: WCSession, didFinish transfer: WCSessionUserInfoTransfer, error: (any Error)?) {
+        // c307: a batch the watch replaced itself (c304) isn't a failure
+        if WCCancelledTransfers.take(transfer) { return }
         if let error = error {
             WatchLogger.shared.warning(.connectivity, "User info transfer to the phone failed", error: error)
             // untethered history among it would otherwise wait for the phone's next sync request
@@ -991,6 +1089,27 @@ import WidgetKit
             phoneNewestReading = glucoseValues.last?.date
         }
 
+        if let show = message[WatchMessageKeys.showUnreliableG7] as? Bool, show != showsUnreliableG7 {
+            showsUnreliableG7 = show
+        }
+        if let at = message[WatchMessageKeys.unsureGlucoseDate] as? TimeInterval,
+           let mgdl = (message[WatchMessageKeys.unsureGlucoseMgdl] as? NSNumber)?.intValue
+        {
+            noteUnsureGlucose(mgdl: mgdl, date: Date(timeIntervalSince1970: at))
+        }
+        if let list = message[WatchMessageKeys.unsureGlucoseValues] as? [[String: Any]] {
+            let readings = list.compactMap { entry -> (date: Date, mgdl: Int)? in
+                guard let at = entry["date"] as? TimeInterval,
+                      let mgdl = (entry["mgdl"] as? NSNumber)?.intValue
+                else { return nil }
+                return (date: Date(timeIntervalSince1970: at), mgdl: mgdl)
+            }
+            DispatchQueue.main.async {
+                guard self.showsUnreliableG7 else { return }
+                self.addUnsureGlucose(readings)
+            }
+        }
+
         if let minYAxisValue = message[WatchMessageKeys.minYAxisValue] {
             if let decimalValue = (minYAxisValue as? NSNumber)?.decimalValue {
                 self.minYAxisValue = decimalValue
@@ -1162,6 +1281,16 @@ import WidgetKit
             phoneAppVersion = version
         }
 
+        if let phone = message[WatchMessageKeys.phoneBattery] as? [String: Any],
+           let percent = (phone["percent"] as? NSNumber)?.intValue,
+           let date = phone["date"] as? TimeInterval
+        {
+            phoneBattery = (percent, phone["charging"] as? Bool ?? false, Date(timeIntervalSince1970: date))
+        }
+        if let battery = message[WatchMessageKeys.watchBatteryToNightscout] as? Bool, battery != watchBatteryToNightscout {
+            watchBatteryToNightscout = battery
+            if battery { WatchBatteryReport.sendIfChanged() }
+        }
         if let critical = message[WatchMessageKeys.useCriticalAlertsWatch] as? Bool, critical != useCriticalAlerts {
             useCriticalAlerts = critical
         }
@@ -1173,7 +1302,7 @@ import WidgetKit
         // the phone's Upload to Nightscout From the Watch: the address and secret hash, or empty to forget them
         if let nightscout = message[WatchMessageKeys.nightscoutWatch] as? [String: Any] {
             let credentials = UntetheredNightscoutCredentials(dictionary: nightscout)
-            Task { await WatchNightscoutUploader.shared.setCredentials(credentials) }
+            Task { await UntetheredNightscoutUploader.shared.setCredentials(credentials) }
         }
 
         if let workout = message[WatchMessageKeys.untetheredWorkoutWatch] as? Bool, workout != untetheredWorkout {
@@ -1204,9 +1333,22 @@ import WidgetKit
             phoneTreatmentMarkers = boluses.compactMap { entry -> WatchTreatmentMarker? in
                 guard let time = entry["date"] as? TimeInterval else { return nil }
                 let smb = entry["smb"] as? Bool ?? false
-                return WatchTreatmentMarker(id: "bolus-\(time)", date: Date(timeIntervalSince1970: time), kind: smb ? .smb : .bolus)
-            } + carbs.map { time in
-                WatchTreatmentMarker(id: "carbs-\(time)", date: Date(timeIntervalSince1970: time), kind: .carbs)
+                return WatchTreatmentMarker(
+                    id: "bolus-\(time)",
+                    date: Date(timeIntervalSince1970: time),
+                    kind: smb ? .smb : .bolus,
+                    amount: entry["amount"] as? Double
+                )
+            }
+            // grams from a phone build that sends them; without, the markers keep one size
+            let grams = (message[WatchMessageKeys.chartCarbAmounts] as? [Double]).flatMap { $0.count == carbs.count ? $0 : nil }
+            phoneTreatmentMarkers += carbs.indices.map { index in
+                WatchTreatmentMarker(
+                    id: "carbs-\(carbs[index])",
+                    date: Date(timeIntervalSince1970: carbs[index]),
+                    kind: .carbs,
+                    amount: grams?[index]
+                )
             }
         }
 
@@ -1217,8 +1359,16 @@ import WidgetKit
             }
         }
 
-        // what a start without the iPhone needs, back to the phone for its readiness line
-        reportReadinessIfChanged()
+        // the watch's battery back to the phone, which uploads it for LoopFollow
+        reportBatteryIfChanged()
+
+        if let on = message[WatchMessageKeys.strongHighWatch] as? Bool, on != strongHighOn { strongHighOn = on }
+        if let from = message[WatchMessageKeys.strongHighFromMinute] as? Int, from != strongHighFromMinute {
+            strongHighFromMinute = from
+        }
+        if let until = message[WatchMessageKeys.strongHighUntilMinute] as? Int, until != strongHighUntilMinute {
+            strongHighUntilMinute = until
+        }
 
         // the phone's newest reading and dose, units and alarm thresholds
         WatchPhoneSigns.shared.update(from: message)
@@ -1252,6 +1402,17 @@ import WidgetKit
             if range != glucoseRange { glucoseRange = range }
         }
 
+        // the phone's newest reading: the strong high alarm goes by it too, and the watch's booked No Sensor Readings
+        // moves on (`WatchAlarms`)
+        if let newest = Self.glucoseValues(from: message)?.last {
+            let mgdl = glucoseRange.isMmol ? newest.glucose / 0.0555 : newest.glucose
+            let direction = (message[WatchMessageKeys.trend] as? String).flatMap { BloodGlucose.Direction(rawValue: $0) }
+            UntetheredWatchManager.onMain {
+                WatchAlarms.shared.checkStrongHigh(mgdl: mgdl, at: newest.date, direction: direction)
+                WatchAlarms.shared.bookNoReadings(after: newest.date)
+            }
+        }
+
         // the export can be absent while the phone starts; only Read on Apple Watch turns the link off
         if let watchReadsSensor = message[WatchMessageKeys.watchReadsSensor] as? Bool, watchReadsSensor != self.watchReadsSensor {
             self.watchReadsSensor = watchReadsSensor
@@ -1261,6 +1422,9 @@ import WidgetKit
         }
         // every phone state: a new sensor builds the reader's manager again, the same one is a wake
         Task { @MainActor in WatchCGMHost.shared.update(from: self) }
+        if let nightscout = message[WatchMessageKeys.watchNightscout] as? [String: String] {
+            Task { await WatchNightscoutUploader.shared.setCredentials(WatchNightscoutCredentials(dictionary: nightscout)) }
+        }
 
         // the watch's own reading first; the phone's only while the watch has none fresh
         applyOwnOverlay()
@@ -1274,6 +1438,8 @@ import WidgetKit
         ownReadings += readings.filter { !known.contains(Int($0.dateString.timeIntervalSince1970 / 60)) }
         ownReadings.sort { $0.dateString < $1.dateString }
         applyOwnOverlay()
+        uploadOwnReadings(readings)
+        WatchBatteryReport.sendIfChanged()
     }
 
     /// The watch's own readings after `date`, oldest first: a session the fallback starts begins with them.
@@ -1284,13 +1450,25 @@ import WidgetKit
     /// The watch has read the sensor itself within the last 15 minutes: the reader, or watch mode with the borrowed
     /// link (27 November: right after a hand-back, the reader's own last reading was the one before the session).
     var hasOwnReading: Bool {
-        [ownReadings.last?.dateString, UntetheredWatchManager.shared.ownReadingAt].compactMap { $0 }.max()
+        // c384: real readings only, not the time a session started or ended
+        [ownReadings.last?.dateString, UntetheredWatchManager.shared.realOwnReadingAt].compactMap { $0 }.max()
             .map { Date().timeIntervalSince($0) < 15 * 60 } ?? false
     }
 
     /// Picks the reading shown again, as time passes: called when the watch app comes to the front.
     func refreshShownReading() {
         applyOwnOverlay()
+        WatchBatteryReport.sendIfChanged()
+    }
+
+    private func uploadOwnReadings(_ readings: [BloodGlucose], now: Date = Date()) {
+        var new: [BloodGlucose] = []
+        if !phoneReadingsAreFresh(at: now) {
+            let phoneNewest = phoneNewestReading ?? .distantPast
+            // the phone's copy of a reading is a few seconds off the watch's
+            new = readings.filter { $0.dateString > phoneNewest.addingTimeInterval(150) }
+        }
+        Task { await WatchNightscoutUploader.shared.upload(adding: new, now: now) }
     }
 
     /// The watch's own newest reading is shown while it is fresh (`ownReadingFreshFor`), or while it is newer than the
@@ -1454,8 +1632,17 @@ extension WatchState {
         return glucoseValues.last.map { ($0.date, $0.glucose) }
     }
 
-    private func saveComplicationSnapshot() {
-        guard let latestReading = shownReading else { return }
+    /// c358, 20 December (fourth tester): watch mode's own readings reached only its own complication, so Trio's
+    /// usual one waited for the phone's copy (or the app coming to the front) and its BG lagged behind the app's.
+    /// After each of watch mode's updates (`UntetheredWatchManager.publishToWatchState`), from its newest reading;
+    /// redrawn only when something changed.
+    func saveComplicationSnapshotFromWatchMode() {
+        guard let latest = glucoseValues.last else { return }
+        saveComplicationSnapshot(reading: (latest.date, latest.glucose))
+    }
+
+    private func saveComplicationSnapshot(reading: (date: Date, glucose: Double)? = nil) {
+        guard let latestReading = reading ?? shownReading else { return }
         let snapshot = complicationSnapshot(readingDate: latestReading.date, glucoseValue: latestReading.glucose)
         guard snapshot != lastSavedComplicationState else { return }
         do {
@@ -1515,32 +1702,53 @@ extension WatchState {
     }
 }
 
-// MARK: - Ready for a forgotten iPhone
+// MARK: - Watch battery for the phone
 
 extension WatchState {
-    /// The last readiness sent to the phone, without the time of its copy.
-    private static var lastReadinessReport: (readiness: NSDictionary, at: Date)?
+    /// The last battery level sent to the phone, with what the watch said about a start without the iPhone.
+    private static var lastBatteryReport: (percent: Int, charging: Bool, readiness: NSDictionary, at: Date)?
 
-    /// Sends what a start without the iPhone needs (`readinessReport`) when it changed or every 30 minutes, for the
-    /// iPhone's "ready for a forgotten iPhone" line. As userInfo: queued, only the newest kept.
-    func reportReadinessIfChanged(now: Date = Date()) {
+    /// Sends the watch's battery to the phone when it changed or every 30 minutes; the phone puts it in the
+    /// device status it uploads, and LoopFollow shows it next to the phone's (asked for by the first tester).
+    /// As userInfo: queued, so it also gets there when the phone is away for a while; only the newest is kept.
+    func reportBatteryIfChanged(now: Date = Date()) {
+        let device = WKInterfaceDevice.current()
+        if !device.isBatteryMonitoringEnabled { device.isBatteryMonitoringEnabled = true }
+        let level = device.batteryLevel
+        guard level >= 0 else { return }
+        let percent = Int((level * 100).rounded())
+        let charging = device.batteryState == .charging || device.batteryState == .full
         let readiness = UntetheredWatchManager.shared.readinessReport
+        // the copy's time changes with every copy: not a change worth sending for
         var compared = readiness
         compared.removeValue(forKey: UntetheredWatchManager.readinessGrantKey)
         let comparable = NSDictionary(dictionary: compared)
-        if let last = Self.lastReadinessReport, last.readiness.isEqual(comparable), now.timeIntervalSince(last.at) < 30 * 60 {
+        if let last = Self.lastBatteryReport, last.percent == percent, last.charging == charging,
+           last.readiness.isEqual(comparable), now.timeIntervalSince(last.at) < 30 * 60
+        {
             return
         }
-        guard WCSession.isSupported(), WCSession.default.activationState == .activated else { return }
-        Self.lastReadinessReport = (comparable, now)
+        let session = WCSession.default
+        guard WCSession.isSupported(), session.activationState == .activated else { return }
+        Self.lastBatteryReport = (percent, charging, comparable, now)
+        let date = now.timeIntervalSince1970
+        // off the main thread: the transfer list's read hung it for 20 minutes (`WCTransfers`)
         WCTransfers.run {
             let session = WCSession.default
-            for transfer in session.outstandingUserInfoTransfers
-                where transfer.userInfo[WatchMessageKeys.watchReadiness] != nil
-            {
+            for transfer in session.outstandingUserInfoTransfers where transfer.userInfo[WatchMessageKeys.watchBattery] != nil {
+                // c308: a replaced report isn't a failed transfer (c307's `WCCancelledTransfers`): it requeued all
+                // the watch-mode history and resent the log lines
+                WCCancelledTransfers.mark(transfer)
                 transfer.cancel()
             }
-            session.transferUserInfo([WatchMessageKeys.watchReadiness: readiness])
+            session.transferUserInfo([
+                WatchMessageKeys.watchBattery: [
+                    "percent": percent,
+                    "charging": charging,
+                    "date": date
+                ],
+                WatchMessageKeys.watchReadiness: readiness
+            ])
         }
     }
 }

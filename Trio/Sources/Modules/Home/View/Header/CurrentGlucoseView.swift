@@ -22,6 +22,16 @@ struct CurrentGlucoseView: View {
     /// Wall-clock end of the warmup window. Drives the warmup countdown tag.
     var cgmWarmupEndsAt: Date?
 
+    /// A reading the sensor marks unreliable, shown greyed with a warning when it's newer than the last reliable one.
+    @ObservedObject var unsureStore = UnsureGlucoseStore.shared
+    /// One line of the sensor tag's callout text.
+    private static let tagLineHeight: CGFloat = 20
+
+    private var unsureReading: UnsureGlucose? {
+        _ = timerDate
+        return unsureStore.current(after: glucose.last?.date)
+    }
+
     @State private var rotationDegrees: Double = 0.0
     @State private var angularGradient = AngularGradient(colors: [
         Color(red: 0.7215686275, green: 0.3411764706, blue: 1),
@@ -98,7 +108,7 @@ struct CurrentGlucoseView: View {
                 )
             }
 
-            TrendShape(gradient: angularGradient, color: triangleColor, showArrow: true, cutouts: trendCutouts)
+            TrendShape(gradient: angularGradient, color: triangleColor, showArrow: unsureReading == nil, cutouts: trendCutouts)
                 .rotationEffect(.degrees(rotationDegrees))
 
             VStack(alignment: .center) {
@@ -108,9 +118,12 @@ struct CurrentGlucoseView: View {
         .overlay(alignment: .bottom) {
             // Overlay (not VStack) so the tag doesn't push siblings down;
             // hidden when the trend arrow rotates toward 6 o'clock.
-            if let tag = tagLabel, !trendIsDownward {
+            // with an unreliable reading the trend arrow is hidden, so the tag can't collide with it
+            if let tag = tagLabel, !trendIsDownward || unsureReading != nil {
                 SensorStatusTagView(text: tag.text, theme: tag.theme, iconSystemName: tag.icon)
-                    .offset(y: 14)
+                    // the unreliable reading's tag has two lines and grew up into the bubble, hard to read (first
+                    // tester, 11 November): one line further down
+                    .offset(y: unsureReading != nil ? 14 + Self.tagLineHeight : 14)
                     .zIndex(1)
             }
         }
@@ -194,6 +207,12 @@ struct CurrentGlucoseView: View {
     /// One combined VoiceOver description for the bobble, e.g.
     /// "Glucose 79 mg/dL, in range, falling, delta -2, 1 minute ago".
     private var bobbleAccessibilityLabel: String {
+        if let unsure = unsureReading {
+            return String(localized: "Glucose", comment: "Accessibility: glucose label") +
+                " \(Decimal(unsure.mgdl).formatted(for: units)) \(units.rawValue), " +
+                String(localized: "not reliable: the sensor reports an issue", comment: "Accessibility: unreliable sensor reading") +
+                ", " + unsure.date.formattedSpokenTimeAgo()
+        }
         guard let glucoseValue = glucose.last?.glucose, let date = glucose.last?.date, isReadingFresh else {
             return String(localized: "Glucose unavailable", comment: "Accessibility: no fresh glucose")
         }
@@ -216,6 +235,24 @@ struct CurrentGlucoseView: View {
     }
 
     @ViewBuilder private func bobbleContent() -> some View {
+        if let unsure = unsureReading {
+            // value and warning sign in the one color; "Sensor issue: not reliable" is the tag under the bobble,
+            // as it didn't fit inside
+            Text(Decimal(unsure.mgdl).formatted(for: units))
+                .font(.system(size: 40, weight: .bold, design: .rounded))
+                .foregroundStyle(.orange)
+            HStack(spacing: 4) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                Text(unsure.date.formattedTimeAgo())
+            }
+            .font(.callout).fontWeight(.bold)
+            .foregroundStyle(.orange)
+        } else {
+            reliableBobbleContent()
+        }
+    }
+
+    @ViewBuilder private func reliableBobbleContent() -> some View {
         HStack {
             if let glucoseValue = glucose.last?.glucose, isReadingFresh {
                 let displayGlucose = Decimal(glucoseValue).formatted(for: units)
@@ -270,6 +307,7 @@ struct CurrentGlucoseView: View {
     /// countdown carry useful info, so the bobble stays.
     private var stalenessState: (imageName: String, label: String, color: Color)? {
         guard !isReadingFresh,
+              unsureReading == nil,
               !isInWarmup,
               let status = cgmStatus,
               !status.imageName.isEmpty
@@ -297,6 +335,8 @@ struct CurrentGlucoseView: View {
     /// Arc shown for warmup, the last 48 h of a time-based sensor (incl.
     /// grace period), or any non-normal state from a battery-based manager.
     private var shouldShowArc: Bool {
+        // Bridge faults must remain visible even with fresh glucose and a distant expiry.
+        if cgmStatus?.alwaysShow == true { return true }
         if isInWarmup { return true }
         if let expiresAt = cgmSensorExpiresAt {
             return expiresAt.timeIntervalSinceNow <= 48 * 60 * 60
@@ -304,8 +344,9 @@ struct CurrentGlucoseView: View {
         return cgmProgress?.progressState != .normalCGM
     }
 
-    /// String sniff — loopandlearn LoopKit has no structural warmup flag.
+    /// Prefer structured bridge state; retain the string fallback for existing LoopKit managers.
     private var isInWarmup: Bool {
+        if let isWarmingUp = cgmStatus?.isWarmingUp { return isWarmingUp }
         guard let message = cgmStatus?.localizedMessage else { return false }
         let lowered = message.lowercased()
         return lowered.contains("warming up") || lowered.contains("warmup")
@@ -319,6 +360,15 @@ struct CurrentGlucoseView: View {
     /// (no countdown — duration is sensor-driven); outside warmup/stabilizing
     /// the tag is gated to the same 48h window as the arc.
     private var tagLabel: (text: String, spoken: String, theme: SensorStatusTagTheme, icon: String?)? {
+        if unsureReading != nil {
+            // two lines: on one it was cut to "Sensor issue: not …" (first tester, 6 November)
+            return (
+                String(localized: "Sensor issue:\nnot reliable"),
+                String(localized: "Sensor issue: not reliable"),
+                .orange,
+                nil
+            )
+        }
         if isInWarmup {
             if let endsAt = cgmWarmupEndsAt {
                 let remaining = Duration.seconds(endsAt.timeIntervalSinceNow)
@@ -441,29 +491,26 @@ struct CircleShape: View {
 }
 
 struct TriangleShape: View {
+    @Environment(\.colorScheme) var colorScheme
+
     let color: Color
     var cutouts = 0
 
     var body: some View {
-        Group {
-            if cutouts > 0 {
-                CutArrow(cutouts: cutouts).fill(color, style: FillStyle(eoFill: true))
-            } else {
-                Triangle().fill(color)
-            }
-        }
-        .frame(width: 35, height: 35)
-        .rotationEffect(.degrees(90))
-        .offset(x: 85)
+        Triangle().fill(color)
+            .overlay { CutArrow(cutouts: cutouts).fill(colorScheme == .dark ? Color.bgDarkBlue : Color(.systemGray6)) }
+            .frame(width: 35, height: 35)
+            .rotationEffect(.degrees(90))
+            .offset(x: 85)
     }
 }
 
-/// `Triangle` with one (double) or two (triple) smaller arrows cut out of it.
+/// The one (double) or two (triple) smaller arrows laid on `Triangle`.
 struct CutArrow: Shape {
     let cutouts: Int
 
     func path(in rect: CGRect) -> Path {
-        var path = Triangle().path(in: rect)
+        var path = Path()
         let x = rect.midX
         func hole(tip: CGFloat, base: CGFloat, halfWidth: CGFloat) {
             path.move(to: CGPoint(x: x, y: rect.minY + rect.height * tip))
@@ -473,7 +520,7 @@ struct CutArrow: Shape {
         }
         if cutouts == 1 {
             hole(tip: 21 / 35, base: 27.5 / 35, halfWidth: 5 / 35)
-        } else {
+        } else if cutouts == 2 {
             hole(tip: 19.5 / 35, base: 23.5 / 35, halfWidth: 3.5 / 35)
             hole(tip: 25 / 35, base: 29.5 / 35, halfWidth: 5.5 / 35)
         }
