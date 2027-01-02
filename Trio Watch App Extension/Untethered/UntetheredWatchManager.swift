@@ -490,7 +490,11 @@ import WatchKit
                 }
             }
             apply(.received(envelope.message, epoch: envelope.epoch), reply: replyHandler) {
-                if $0.session.phase == .starting, $0.session.epoch == envelope.epoch { $0.handover = handover }
+                if $0.session.phase == .starting, $0.session.epoch == envelope.epoch {
+                    $0.handover = handover
+                    // the grant's history was copied before the phone cancelled its temp basal
+                    if let end = handover.tempBasalCancelledAt { $0.endTempBasals(at: end) }
+                }
             }
 
         case let .standingGrant(grant, issuedAt):

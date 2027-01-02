@@ -2391,8 +2391,8 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         for _ in 0 ..< 60 where apsManager.isLooping.value {
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
-        let tempBasal = await apsManager.pumpManager?.handOverTempBasal(scheduledRate: scheduledBasalRate(), cancellingHigh: true)
-            .resume
+        let handed = await apsManager.pumpManager?.handOverTempBasal(scheduledRate: scheduledBasalRate(), cancellingHigh: true)
+        let tempBasal = handed?.resume
         let pump = apsManager.pumpManager as? ExclusiveDeviceControl
         let configuration = pump.flatMap { try? Self.plist($0.exportConfiguration()) }
         pump?.releaseControl()
@@ -2403,7 +2403,11 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
         }
         debug(.watch, "Untethered: pump released to the watch")
         if let tempBasal { debug(.watch, "Untethered: temp basal \(tempBasal.unitsPerHour) U/h handed to the watch") }
-        return UntetheredHandover(pumpConfiguration: configuration, tempBasal: tempBasal)
+        return UntetheredHandover(
+            pumpConfiguration: configuration,
+            tempBasal: tempBasal,
+            tempBasalCancelledAt: handed?.cancelledAt
+        )
     }
 
     // MARK: - Taking the pump back
