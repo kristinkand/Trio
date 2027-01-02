@@ -2903,6 +2903,13 @@ final class UntetheredPhoneManager: ObservableObject, Injectable {
             UntetheredGate.update { state in
                 if let index = state.spans.firstIndex(where: { $0.start == span.start }) { state.spans[index].uploaded = true }
             }
+            // once more a few minutes later: an older watch's upload that was still under way replaces the end with the
+            // running entry (third tester, 1 January)
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 4 * 60 * 1_000_000_000)
+                guard let self else { return }
+                await self.nightscoutManager.uploadUntetheredSession(from: span.start, to: end)
+            }
         }
     }
 
