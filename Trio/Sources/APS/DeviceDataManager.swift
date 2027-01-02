@@ -546,14 +546,6 @@ extension BaseDeviceDataManager: PumpManagerDelegate {
 
             if let startTime = omni.state.podState?.activatedAt {
                 storage.save(startTime, as: OpenAPS.Monitor.podAge)
-                // kk-boost: the bolus after a pod change, once the new pod runs
-                PodChangeBolus.check(
-                    activatedAt: startTime,
-                    status: omni.status,
-                    enabled: settingsManager.settings.podChangeBolusEnabled,
-                    units: settingsManager.settings.podChangeBolusUnits,
-                    apsManager: resolver?.resolve(APSManager.self)
-                )
             }
         }
 

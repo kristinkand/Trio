@@ -66,25 +66,6 @@ extension Treatments {
         var iobInsulinReduction: Decimal = 0
         var wholeCalc: Decimal = 0
         var factoredInsulin: Decimal = 0
-        /// c330: the calculator's own full bolus and the one from oref's prediction, to compare
-        var classicWholeCalc: Decimal = 0
-        var classicInsulinCalculated: Decimal = 0
-        var orefWholeCalc: Decimal?
-        var orefEventualBG: Decimal = 0
-        var orefCorrectionInsulin: Decimal = 0
-        var orefNewCarbsInsulin: Decimal = 0
-        var orefInsulinCalculated: Decimal = 0
-        var usedOrefPrediction = false
-        /// The setting "Calculate From oref's Prediction"; with it on, the screen says which way the recommendation came.
-        var orefPredictionEnabled = false
-
-        /// Where the recommendation came from, for the bolus screen and the details' recommended card: with the setting
-        /// on, or whenever oref's number is shown for comparison. Nil for an ordinary calculator.
-        var recommendationSource: String? {
-            if usedOrefPrediction { return String(localized: "From oref's prediction") }
-            if orefPredictionEnabled { return String(localized: "From the calculator (no oref prediction)") }
-            return orefWholeCalc == nil ? nil : String(localized: "From the calculator")
-        }
         var insulinCalculated: Decimal = 0
         var fraction: Decimal = 0
         var basal: Decimal = 0
@@ -92,28 +73,6 @@ extension Treatments {
         var fattyMealFactor: Decimal = 0
         var useFattyMealCorrectionFactor: Bool = false
         var displayPresets: Bool = true
-        var showMealTime: Bool = true
-        var showMealNote: Bool = true
-        var showExternalInsulin: Bool = true
-        // the sheet's optional parts (Settings › Treatments › Treatment Sheet)
-        var showTreatmentChart: Bool = true
-        var treatmentSheetRows: [TreatmentSheetRow] = TreatmentSheetRow.defaultOrder
-        var treatmentSheetPills: [TreatmentSheetPill] = TreatmentSheetPill.defaultPills
-
-        /// The rows the sheet shows: chosen, and their feature on.
-        var visibleSheetRows: [TreatmentSheetRow] {
-            treatmentSheetRows.filter { row in
-                switch row {
-                case .fatProtein: useFPUconversion
-                case .bolusOptions: fattyMeals || sweetMeals
-                case .mealReminder: mealTimeReminderEnabled
-                default: true
-                }
-            }
-        }
-
-        /// Fat and protein can be entered and are chosen for the sheet.
-        var showsFatProtein: Bool { visibleSheetRows.contains(.fatProtein) }
         var confirmBolus: Bool = false
 
         var currentBasal: Decimal = 0
@@ -155,10 +114,6 @@ extension Treatments {
         var summary: String = ""
 
         var externalInsulin: Bool = false
-        /// kk-boost: the bolus in this many parts (1 = not split), each after the one before and a 30 s pause.
-        var splitParts: Int = 1
-        /// Not for external insulin, nor while the Apple Watch has the pump.
-        var canSplitBolus: Bool { amount > 0 && !externalInsulin && watchWithPump == nil }
         var showInfo: Bool = false
         var glucoseFromPersistence: [GlucoseStored] = []
         /// Most recent reading. This model fetches glucose sorted `ascending: false`, so the
@@ -425,17 +380,10 @@ extension Treatments {
             sweetMeals = settings.settings.sweetMeals
             sweetMealFactor = settings.settings.sweetMealFactor
             mealTimeReminderEnabled = settings.settings.mealTimeReminderEnabled
-            orefPredictionEnabled = settings.settings.bolusFromOrefPrediction
             mealTimeReminderMinutes = 0
 
             mealTimeReminderPresets = TrioSettings.normalizedMealTimeReminderPresets(settings.settings.mealTimeReminderPresets)
             displayPresets = settings.settings.displayPresets
-            showMealTime = settings.settings.showMealTime
-            showMealNote = settings.settings.showMealNote
-            showExternalInsulin = settings.settings.showExternalInsulin
-            showTreatmentChart = settings.settings.showTreatmentChart
-            treatmentSheetRows = settings.settings.treatmentSheetRows
-            treatmentSheetPills = settings.settings.treatmentSheetPills
             confirmBolus = settings.settings.confirmBolus
             forecastDisplayType = settings.settings.forecastDisplayType
             lowGlucose = settingsManager.settings.low
@@ -562,14 +510,6 @@ extension Treatments {
                 wholeCalc = result.wholeCalc
                 factoredInsulin = result.factoredInsulin
                 fifteenMinInsulin = result.fifteenMinutesInsulin
-                classicWholeCalc = result.classicWholeCalc ?? result.wholeCalc
-                classicInsulinCalculated = result.classicInsulinCalculated ?? result.insulinCalculated
-                orefWholeCalc = result.orefWholeCalc
-                orefEventualBG = result.orefEventualBG ?? 0
-                orefCorrectionInsulin = result.orefCorrectionInsulin ?? 0
-                orefNewCarbsInsulin = result.orefNewCarbsInsulin ?? 0
-                orefInsulinCalculated = result.orefInsulinCalculated ?? 0
-                usedOrefPrediction = result.usedOrefPrediction
             }
 
             return apsManager.roundBolus(amount: result.insulinCalculated)
@@ -824,14 +764,7 @@ extension Treatments {
                         self.isAwaitingDeterminationResult = true
                     }
                     info(.bolus, "Bolus of \(maxAmount) U requested")
-                    let parts = await MainActor.run { () -> Int in
-                        defer { self.splitParts = 1 }
-                        return self.splitParts
-                    }
-                    if parts > 1 {
-                        return await SplitBolus.shared.start(total: maxAmount, count: parts, aps: apsManager)
-                    }
-                    // `enactBolus` reports the outcome through the callback before it returns.
+
                     var enacted = false
                     await apsManager.enactBolus(amount: maxAmount, isSMB: false) { success, _ in
                         enacted = success
@@ -873,8 +806,8 @@ extension Treatments {
                     }
                     // store external dose to pump history
                     await pumpHistoryStorage.storeExternalInsulinEvent(amount: amount, timestamp: date)
-                    logged = true
                     info(.bolus, "External insulin of \(amount) U logged")
+                    logged = true
                     // perform determine basal sync
                     try await apsManager.determineBasalSync()
                 }

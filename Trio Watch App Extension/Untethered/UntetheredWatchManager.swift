@@ -261,21 +261,7 @@ import WatchKit
     private init() {
         // every stored property is set before a method of self runs: Swift refuses `adoptSavedState()` first
         data = store.data
-        Self.turnOffIdlePodScan()
         adoptSavedState()
-    }
-
-    /// Test (fourth tester, 30 December): between loops OmnipodKit keeps a Bluetooth scan for the pod's fault
-    /// advertisement running, armed after every pod connection. On the watch with an Omnipod 5 (a scan filtered on
-    /// the pod's own 128-bit attention UUID) the sensor's link failed at about a third of its readings while that scan
-    /// was armed, and at none while it wasn't (18 December, no watch mode: 96 % of the iPhone's readings). The watch
-    /// talks to the pod at every loop anyway, so it reads a fault at the next loop instead (the pod beeps itself).
-    /// Pairing, the takeover's search and the fallback's look scan as before: they don't depend on this switch.
-    static let idlePodScanOffKey = "OmnipodKit.scanningEnabled"
-    private static func turnOffIdlePodScan() {
-        guard UserDefaults.standard.object(forKey: idlePodScanOffKey) as? Bool != false else { return }
-        UserDefaults.standard.set(false, forKey: idlePodScanOffKey)
-        Task { await WatchLogger.shared.log("⌚️ Untethered: the idle pod scan between loops is off (sensor-link test)", force: true) }
     }
 
     /// Takes on the saved state: at launch, and when a state locked at launch opens later.

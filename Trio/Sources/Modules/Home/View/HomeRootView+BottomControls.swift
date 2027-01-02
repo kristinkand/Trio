@@ -121,31 +121,14 @@ extension Home.RootView {
             }
         }
 
-        // the override keeps the day or night minutes unless it sets its own
-        let dayNightLabel = latestOverride.smbIsOff || latestOverride.advancedSettings ? "" : (smbDayNightLabel ?? "")
         let otherComponents = [percentString, targetString, latestOverride.smbOffText]
-        let components = ([durationLabel.text] + otherComponents + [smbMinuteLabel.text, uamMinuteLabel.text, dayNightLabel])
+        let components = ([durationLabel.text] + otherComponents + [smbMinuteLabel.text, uamMinuteLabel.text])
             .filter { !$0.isEmpty }
-        let spokenComponents = ([durationLabel.spoken] + otherComponents + [
-            smbMinuteLabel.spoken,
-            uamMinuteLabel.spoken,
-            dayNightLabel
-        ])
+        let spokenComponents = ([durationLabel.spoken] + otherComponents + [smbMinuteLabel.spoken, uamMinuteLabel.spoken])
             .filter { !$0.isEmpty }
 
         guard !components.isEmpty else { return nil }
         return (components.joined(separator: ", "), spokenComponents.joined(separator: ", "))
-    }
-
-    /// With night SMB/UAM minutes set up: which ones the loop uses now, "Night: SMB 15m, UAM 15m".
-    var smbDayNightLabel: String? {
-        guard let preferences = state.settingsManager?.preferences, preferences.useNightSMBMinutes else { return nil }
-        let minutes = preferences.smbMinutes(at: state.timerDate)
-        let smb = Duration(minutes: minutes.smb).formattedTimeSpan(.minutes)
-        let uam = Duration(minutes: minutes.uam).formattedTimeSpan(.minutes)
-        return preferences.isNightForSMB(at: state.timerDate)
-            ? String(localized: "Night: SMB \(smb), UAM \(uam)")
-            : String(localized: "Day: SMB \(smb), UAM \(uam)")
     }
 
     var tempTargetString: (text: String, spoken: String)? {
@@ -189,8 +172,8 @@ extension Home.RootView {
             }
         }
 
-        let components = [targetString, durationString, smbDayNightLabel ?? ""].filter { !$0.isEmpty }
-        let spokenComponents = [targetString, spokenDurationString, smbDayNightLabel ?? ""].filter { !$0.isEmpty }
+        let components = [targetString, durationString].filter { !$0.isEmpty }
+        let spokenComponents = [targetString, spokenDurationString].filter { !$0.isEmpty }
 
         guard !components.isEmpty else { return nil }
         return (components.joined(separator: ", "), spokenComponents.joined(separator: ", "))
@@ -305,7 +288,7 @@ extension Home.RootView {
                     .font(.subheadline).fontWeight(.medium)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text(smbDayNightLabel ?? String(localized: "Profile at \(1.0.formatted(.wholePercent))"))
+                Text("Profile at \(1.0.formatted(.wholePercent))")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -473,34 +456,6 @@ extension Home.RootView {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { selectedTab = 2 }
         .padding(.horizontal, 10)
-    }
-
-    /// kk-boost: between the parts of a split bolus, what comes next and a way to stop it.
-    @ViewBuilder func splitBolusPauseView(_ split: SplitBolus.Status) -> some View {
-        let next = split.units.indices.contains(split.nextPart) ? split.units[split.nextPart] : 0
-        HStack {
-            Image(systemName: "cross.vial.fill")
-                .font(.system(size: 25))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading) {
-                Text("Split bolus: part \(split.nextPart + 1) of \(split.parts) next")
-                    .font(.subheadline)
-                Text("\(next.formatted()) U in about 30 s")
-                    .font(.caption)
-            }
-            .padding(.leading, 5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Button(role: .destructive) {
-                Task { await SplitBolus.shared.stop(reason: String(localized: "Stopped on the home screen.")) }
-            } label: {
-                Text("Stop").fontWeight(.semibold)
-            }
-            .accessibilityLabel(Text("Stop the split bolus"))
-        }
-        .padding(.horizontal, 10)
-        .padding(.trailing, 8)
-        .frame(height: HomeLayout.bottomPanelHeight)
-        .glassPanel(tint: .insulin, tintOpacity: 0.18, strokeOpacity: 0.30)
     }
 
     @ViewBuilder func bolusView(_ progress: Decimal) -> some View {
@@ -929,8 +884,6 @@ extension Home.RootView {
             Group {
                 if let progress = state.bolusProgress {
                     bolusView(progress)
-                } else if let split = SplitBolus.shared.status {
-                    splitBolusPauseView(split)
                 } else {
                     adjustmentView()
                 }

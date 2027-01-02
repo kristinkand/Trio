@@ -186,32 +186,6 @@ extension UserInterfaceSettings {
                     }
                 ).settingsSearchTarget(label: String(localized: "Show X-Axis Grid Lines"))
 
-                Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Toggle("Christmas Look", isOn: $state.christmasLook)
-                        Text(
-                            "From 1 December to 6 January, snow falls behind the Home screen and the glucose bubble becomes a Christmas tree in the color of your glucose. No snow with Reduce Motion on."
-                        )
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }.padding(.vertical)
-                }
-                    .settingsSearchTarget(label: String(localized: "Christmas Look"))
-
-                Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Toggle("Winter Look", isOn: $state.winterLook)
-                        Text(
-                            "From 7 January to the end of February, snow falls behind the Home screen and now and then a skier rides down the last hours of your glucose curve. The glucose bubble stays as it is. No snow and no skier with Reduce Motion on."
-                        )
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }.padding(.vertical)
-                }
-                    .settingsSearchTarget(label: String(localized: "Winter Look"))
-
                 SettingInputSection(
                     decimalValue: $decimalPlaceholder,
                     booleanValue: $state.rulerMarks,

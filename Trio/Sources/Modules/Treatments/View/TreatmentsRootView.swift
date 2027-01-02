@@ -323,31 +323,41 @@ extension Treatments {
             .onTapGesture { focusedField = .note }
         }
 
-        /// The input fields in the sheet's order (Settings › Treatments › Treatment Sheet).
-        private var focusOrder: [FocusedField] {
-            state.visibleSheetRows.flatMap { row -> [FocusedField] in
-                switch row {
-                case .carbs: [.carbs]
-                case .fatProtein: [.fat, .protein]
-                case .note: [.note]
-                case .bolus: [.bolus]
-                default: []
-                }
-            }
-        }
-
         /// Determines the next field to focus on based on the current focused field.
         private func nextField(from current: FocusedField) -> FocusedField? {
-            let order = focusOrder
-            guard let index = order.firstIndex(of: current), !order.isEmpty else { return nil }
-            return order[(index + 1) % order.count]
+            // If fat/protein fields are hidden, skip them in navigation
+            let showFPU = state.useFPUconversion
+
+            switch current {
+            case .fat:
+                return .protein
+            case .protein:
+                return .note
+            case .carbs:
+                return showFPU ? .fat : .note
+            case .note:
+                return .bolus
+            case .bolus:
+                return .carbs
+            }
         }
 
         /// Determines the previous field to focus on based on the current focused field.
         private func previousField(from current: FocusedField) -> FocusedField? {
-            let order = focusOrder
-            guard let index = order.firstIndex(of: current), !order.isEmpty else { return nil }
-            return order[(index + order.count - 1) % order.count]
+            let showFPU = state.useFPUconversion
+
+            switch current {
+            case .fat:
+                return .carbs
+            case .protein:
+                return .fat
+            case .carbs:
+                return .bolus
+            case .note:
+                return showFPU ? .protein : .carbs
+            case .bolus:
+                return .note
+            }
         }
 
         /// Scrolls the currently focused input row so it stays visible above the on-screen keyboard.
@@ -390,78 +400,9 @@ extension Treatments {
             }
         }
 
-        /// One row of the sheet, in the order chosen in Settings › Treatments › Treatment Sheet.
-        @ViewBuilder private func sheetRow(_ row: TreatmentSheetRow) -> some View {
-            switch row {
-            case .carbs:
-                carbsTextField()
-                    .id(FocusedField.carbs)
-            case .fatProtein:
-                proteinAndFat()
-                    .id(FocusedField.fat)
-
-                if showFatProteinOrderBanner {
-                    HStack {
-                        Image(systemName: "arrow.left.arrow.right")
-                        Text("The order of Fat and Protein inputs has changed.").font(.callout)
-                        Spacer()
-                        Button {
-                            PropertyPersistentFlags.shared.hasSeenFatProteinOrderChange = true
-                            withAnimation { showFatProteinOrderBanner = false }
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text("Dismiss"))
-                    }
-                    .listRowBackground(Color.orange.opacity(0.75))
-                    .transition(.opacity)
-                }
-            case .mealTime:
-                HStack {
-                    // Semi-hacky workaround to make sure the List renders the horizontal divider properly between the `Time` and `Note` rows within the Section
-                    HStack {
-                        Text("")
-                        Image(systemName: "clock").padding(.leading, -7)
-                    }
-
-                    Spacer()
-                    if !pushed {
-                        Button {
-                            pushed = true
-                        } label: { Text("Now") }.buttonStyle(.borderless).foregroundColor(.secondary)
-                            .padding(.trailing, 5)
-                    } else {
-                        Button { state.date = state.date.addingTimeInterval(-15.minutes.timeInterval) }
-                        label: { Image(systemName: "minus.circle") }.tint(.blue).buttonStyle(.borderless)
-                            .accessibilityLabel(Text("15 minutes earlier"))
-
-                        DatePicker(
-                            "Time",
-                            selection: $state.date,
-                            displayedComponents: [.hourAndMinute]
-                        ).controlSize(.mini)
-                            .labelsHidden()
-                            .onChange(of: state.date) { _, _ in
-                                // Trigger simulation when date changes to update forecasts for backdated carbs
-                                Task {
-                                    // `updateForecasts()` does update the `simulatedDetermination` of type `Determination?` var on the main thread, so I can use this to pass its cob value into the bolus calc manager
-                                    await state.updateForecasts()
-                                    state.insulinCalculated = await state.calculateInsulin()
-                                }
-                            }
-                        Button {
-                            state.date = state.date.addingTimeInterval(15.minutes.timeInterval)
-                        }
-                        label: { Image(systemName: "plus.circle") }.tint(.blue).buttonStyle(.borderless)
-                            .accessibilityLabel(Text("15 minutes later"))
-                    }
-                }
-            case .note:
-                // dev's note field: it joins the focus navigation
-                noteTextField()
-                    .id(FocusedField.note)
-            case .bolusOptions:
+        /// Own view for Reduced Bolus / Super Bolus toggles, the recommendation readout and the Bolus field
+        @ViewBuilder private var bolusSection: some View {
+            if state.fattyMeals || state.sweetMeals {
                 HStack(spacing: 10) {
                     if state.fattyMeals {
                         Toggle(isOn: $state.useFattyMealCorrectionFactor) {
@@ -494,112 +435,76 @@ extension Treatments {
                         }
                     }
                 }
-            case .iob:
-                HStack {
-                    Text("Insulin on Board (IOB)")
-                    Spacer()
-                    Text(String(format: "%.2f U", NSDecimalNumber(decimal: state.iob).doubleValue))
-                        .foregroundColor(.secondary)
-                }
-            case .recommendation:
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text("Recommendation")
-                            Button(action: {
-                                state.showInfo.toggle()
-                            }, label: {
-                                Image(systemName: "info.circle")
-                            })
-                                .foregroundStyle(.blue)
-                                .buttonStyle(PlainButtonStyle())
-                                .accessibilityLabel(Text("About the recommendation"))
-                        }
-                        // which calculation the amount comes from, only with oref's prediction in play
-                        if state.orefPredictionEnabled, let source = state.recommendationSource {
-                            Text(source)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer()
-                    Button {
-                        state.amount = state.insulinCalculated
-                    } label: {
-                        HStack {
-                            Text(state.insulinCalculated.formatted(.insulin))
-
-                            Text(
-                                String(
-                                    localized:
-                                    " U",
-                                    comment: "Unit in number of units delivered (keep the space character!)"
-                                )
-                            ).foregroundColor(.secondary)
-                        }
-                    }
-                    .disabled(state.insulinCalculated == 0 || state.amount == state.insulinCalculated)
-                    .buttonStyle(.bordered).padding(.trailing, -10)
-                    .accessibilityLabel(Text(
-                        "Use recommended bolus, "
-                            + (formatter.string(from: Double(state.insulinCalculated) as NSNumber) ?? "")
-                            + " " + String(localized: "units", comment: "Insulin units, spoken")
-                    ))
-                    .accessibilityHint(Text("Copies the recommended amount into the bolus field"))
-                }
-            case .bolus:
-                HStack {
-                    Text("Bolus")
-                    Spacer()
-                    TextFieldWithToolBar(
-                        text: $state.amount,
-                        placeholder: "0",
-                        textColor: colorScheme == .dark ? .white : .blue,
-                        maxLength: 5,
-                        numberFormatter: formatter,
-                        showArrows: true,
-                        previousTextField: { focusedField = previousField(from: .bolus) },
-                        nextTextField: { focusedField = nextField(from: .bolus) },
-                        unitsText: String(localized: "U", comment: "Units for bolus amount")
-                    ).focused($focusedField, equals: .bolus)
-                        .onChange(of: state.amount) {
-                            Task {
-                                await state.updateForecasts()
-                            }
-                        }
-                }
-                .id(FocusedField.bolus)
-            case .mealReminder:
-                mealTimeReminderRow()
-            case .externalInsulin:
-                HStack {
-                    Text("External Insulin")
-                    Spacer()
-                    Toggle("", isOn: $state.externalInsulin).toggleStyle(CheckboxToggleStyle())
-                }
             }
-        }
 
-        /// kk-boost: the bolus in up to three parts.
-        private var splitBolusRow: some View {
-            VStack(alignment: .leading, spacing: 6) {
+            HStack {
                 HStack {
-                    Text("Split Bolus")
-                    Spacer()
-                    Picker("Split Bolus", selection: $state.splitParts) {
-                        Text("Off").tag(1)
-                        Text("2 Parts").tag(2)
-                        Text("3 Parts").tag(3)
+                    Text("Recommendation")
+                    Button(action: {
+                        state.showInfo.toggle()
+                    }, label: {
+                        Image(systemName: "info.circle")
+                    })
+                        .foregroundStyle(.blue)
+                        .buttonStyle(PlainButtonStyle())
+                        .accessibilityLabel(Text("About the recommendation"))
+                }
+                Spacer()
+                Button {
+                    state.amount = state.insulinCalculated
+                } label: {
+                    HStack {
+                        Text(state.insulinCalculated.formatted(.insulin))
+
+                        Text(
+                            String(
+                                localized:
+                                " U",
+                                comment: "Unit in number of units delivered (keep the space character!)"
+                            )
+                        ).foregroundColor(.secondary)
                     }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 220)
-                    .labelsHidden()
                 }
-                if state.splitParts > 1 {
-                    Text("Each part starts 30 s after the one before has finished. No SMB or higher temp basal until the last part is with the pump. Stop on the home screen, or cancelling a part, stops the rest.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                .disabled(state.insulinCalculated == 0 || state.amount == state.insulinCalculated)
+                .buttonStyle(.bordered).padding(.trailing, -10)
+                .accessibilityLabel(Text(
+                    "Use recommended bolus, "
+                        + state.insulinCalculated.formatted(.insulin)
+                        + " " + String(localized: "units", comment: "Insulin units, spoken")
+                ))
+                .accessibilityHint(Text("Copies the recommended amount into the bolus field"))
+            }
+
+            HStack {
+                Text("Bolus")
+                Spacer()
+                TextFieldWithToolBar(
+                    text: $state.amount,
+                    placeholder: "0",
+                    textColor: colorScheme == .dark ? .white : .blue,
+                    maxLength: 5,
+                    numberFormatter: formatter,
+                    showArrows: true,
+                    previousTextField: { focusedField = previousField(from: .bolus) },
+                    nextTextField: { focusedField = nextField(from: .bolus) },
+                    unitsText: String(localized: "U", comment: "Units for bolus amount")
+                ).focused($focusedField, equals: .bolus)
+                    .onChange(of: state.amount) {
+                        Task {
+                            await state.updateForecasts()
+                        }
+                    }
+            }
+            .id(FocusedField.bolus)
+
+            if state.mealTimeReminderEnabled {
+                mealTimeReminderRow()
+            }
+
+            HStack {
+                Text("External Insulin")
+                Spacer()
+                Toggle("", isOn: $state.externalInsulin).toggleStyle(CheckboxToggleStyle())
             }
         }
 
@@ -608,21 +513,87 @@ extension Treatments {
                 VStack {
                     ScrollViewReader { proxy in
                         List {
-                            if state.showTreatmentChart {
-                                Section {
-                                    ForecastChart(state: state)
-                                        // fixed insets as in dev: iOS 26 grew the default row insets, which doubled the space around the chart
-                                        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
-                                }.listRowBackground(Color.chart)
-                            }
+                            Section {
+                                ForecastChart(state: state)
+                                    // fixed insets: iOS 26 grew the default row insets, which doubled the space around the chart
+                                    .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+                            }.listRowBackground(Color.chart)
 
                             Section {
-                                ForEach(state.visibleSheetRows) { row in
-                                    sheetRow(row)
+                                carbsTextField()
+                                    .id(FocusedField.carbs)
+
+                                if state.useFPUconversion {
+                                    proteinAndFat()
+                                        .id(FocusedField.fat)
+
+                                    if showFatProteinOrderBanner {
+                                        HStack {
+                                            Image(systemName: "arrow.left.arrow.right")
+                                            Text("The order of Fat and Protein inputs has changed.").font(.callout)
+                                            Spacer()
+                                            Button {
+                                                PropertyPersistentFlags.shared.hasSeenFatProteinOrderChange = true
+                                                withAnimation { showFatProteinOrderBanner = false }
+                                            } label: {
+                                                Image(systemName: "xmark.circle.fill")
+                                            }
+                                            .buttonStyle(.plain)
+                                            .accessibilityLabel(Text("Dismiss"))
+                                        }
+                                        .listRowBackground(Color.orange.opacity(0.75))
+                                        .transition(.opacity)
+                                    }
                                 }
-                                if state.canSplitBolus {
-                                    splitBolusRow
+
+                                // Time
+                                HStack {
+                                    // Semi-hacky workaround to make sure the List renders the horizontal divider properly between the `Time` and `Note` rows within the Section
+                                    HStack {
+                                        Text("")
+                                        Image(systemName: "clock").padding(.leading, -7)
+                                    }
+
+                                    Spacer()
+                                    if !pushed {
+                                        Button {
+                                            pushed = true
+                                        } label: { Text("Now") }.buttonStyle(.borderless).foregroundColor(.secondary)
+                                            .padding(.trailing, 5)
+                                    } else {
+                                        Button { state.date = state.date.addingTimeInterval(-15.minutes.timeInterval) }
+                                        label: { Image(systemName: "minus.circle") }.tint(.blue).buttonStyle(.borderless)
+                                            .accessibilityLabel(Text("15 minutes earlier"))
+
+                                        DatePicker(
+                                            "Time",
+                                            selection: $state.date,
+                                            displayedComponents: [.hourAndMinute]
+                                        ).controlSize(.mini)
+                                            .labelsHidden()
+                                            .onChange(of: state.date) { _, _ in
+                                                // Trigger simulation when date changes to update forecasts for backdated carbs
+                                                Task {
+                                                    // `updateForecasts()` does update the `simulatedDetermination` of type `Determination?` var on the main thread, so I can use this to pass its cob value into the bolus calc manager
+                                                    await state.updateForecasts()
+                                                    state.insulinCalculated = await state.calculateInsulin()
+                                                }
+                                            }
+                                        Button {
+                                            state.date = state.date.addingTimeInterval(15.minutes.timeInterval)
+                                        }
+                                        label: { Image(systemName: "plus.circle") }.tint(.blue).buttonStyle(.borderless)
+                                            .accessibilityLabel(Text("15 minutes later"))
+                                    }
                                 }
+
+                                // Notes
+                                noteTextField()
+                                    .id(FocusedField.note)
+                            }.listRowBackground(Color.chart)
+
+                            Section {
+                                bolusSection
                             }.listRowBackground(Color.chart)
 
                             treatmentButton

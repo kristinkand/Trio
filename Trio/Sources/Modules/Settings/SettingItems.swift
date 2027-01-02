@@ -221,6 +221,7 @@ enum SettingItems {
             title: "Bolus Calculator",
             view: .bolusCalculatorConfig,
             searchContents: [
+                "Display Meal Presets",
                 "Recommended Bolus Percentage",
                 "Enable Reduced Bolus Factor",
                 "Reduced Bolus Factor",
@@ -238,20 +239,6 @@ enum SettingItems {
                 "Remind Me to Eat": "Enable Meal-Time Reminder Option"
             ],
             path: ["Features", "Treatments", "Bolus Calculator"]
-        ),
-        SettingItem(
-            title: "Treatment Sheet",
-            view: .treatmentSheetConfig,
-            searchContents: [
-                "Display Meal Presets",
-                "Show Meal Time",
-                "Show Meal Note",
-                "Show External Insulin",
-                "Forecast Chart",
-                "Pills",
-                "Treatment Sheet Order"
-            ],
-            path: ["Features", "Treatments", "Treatment Sheet"]
         ),
         SettingItem(
             title: "Quick-Pick Treatments",

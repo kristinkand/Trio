@@ -179,7 +179,7 @@ extension PluginSource: CGMManagerDelegate {
 
             // Jonas Björkert's patch (bjorkert/Trio patches/unreliable_glucose_upload.patch): the G7's unreliable
             // readings, live and backfilled, to Nightscout for LoopFollow
-            if let g7 = manager as? G7CGMManager {
+            if UnsureGlucoseStore.isEnabled, let g7 = manager as? G7CGMManager {
                 let unreliable = g7.takeUnreliableReadings()
                 if !unreliable.isEmpty, let settings = self.glucoseManager?.settingsManager?.settings,
                    settings.isUploadEnabled, settings.uploadGlucose
@@ -230,14 +230,6 @@ extension PluginSource: CGMManagerDelegate {
                 debug(.cgm, "CGM state update ignored: no glucose manager")
                 return
             }
-            if let g7 = cgmManager as? G7CGMManager {
-                let readings = g7.takeNextSensorReadings()
-                let settings = fetchGlucoseManager.settingsManager.settings
-                if !readings.isEmpty, settings.isUploadEnabled, settings.uploadGlucose {
-                    NextSensorGlucoseUploader.upload(readings.map { (date: $0.date, mgdl: Int($0.glucose)) })
-                }
-            }
-
             // Adjust app-specific NS Upload setting value when CGM setting is changed
             fetchGlucoseManager.settingsManager.settings.uploadGlucose = cgmManager.shouldSyncToRemoteService
 
@@ -382,67 +374,6 @@ extension PluginSource: CGMManagerDelegate {
     }
 }
 
-/// Uploads the readings of a G7 waiting to take over as "Next Sensor Glucose" treatments, which LoopFollow draws as a
-/// second curve. Trio itself never stores or uses them.
-enum NextSensorGlucoseUploader {
-    private static let uploadedKey = "trio.nextSensorGlucoseUploadedDates"
-    private static let remembered: TimeInterval = 24 * 60 * 60
-    /// The sensor's clock is re-derived on each launch, so the same reading can move by a few seconds.
-    private static let sameReading: TimeInterval = 120
-
-    private struct Treatment: Encodable {
-        let eventType = "Next Sensor Glucose"
-        let enteredBy = "Trio"
-        let glucoseType = "Sensor"
-        let units = "mg/dl"
-        let glucose: Int
-        let created_at: String
-    }
-
-    /// Called on PluginSource's process queue only.
-    static func upload(_ readings: [(date: Date, mgdl: Int)]) {
-        let cutoff = Date().addingTimeInterval(-remembered).timeIntervalSince1970
-        var uploaded = (UserDefaults.standard.array(forKey: uploadedKey) as? [Double] ?? []).filter { $0 > cutoff }
-
-        var fresh: [(date: Date, mgdl: Int)] = []
-        for reading in readings.sorted(by: { $0.date < $1.date }) {
-            let seconds = reading.date.timeIntervalSince1970
-            guard seconds > cutoff, !uploaded.contains(where: { abs($0 - seconds) < sameReading }) else { continue }
-            uploaded.append(seconds)
-            fresh.append(reading)
-        }
-        UserDefaults.standard.set(uploaded, forKey: uploadedKey)
-        guard !fresh.isEmpty else { return }
-
-        let keychain = BaseKeychain()
-        guard let urlString = keychain.getValue(String.self, forKey: NightscoutConfig.Config.urlKey),
-              let url = URL(string: urlString),
-              let secret = keychain.getValue(String.self, forKey: NightscoutConfig.Config.secretKey)
-        else { return }
-
-        let formatter = ISO8601DateFormatter()
-        let treatments = fresh.map { Treatment(glucose: $0.mgdl, created_at: formatter.string(from: $0.date)) }
-
-        Task.detached(priority: .utility) {
-            do {
-                var request = URLRequest(url: url.appendingPathComponent("api/v1/treatments.json"))
-                request.httpMethod = "POST"
-                request.timeoutInterval = 30
-                request.addValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.addValue(secret.sha1(), forHTTPHeaderField: "api-secret")
-                request.httpBody = try JSONEncoder().encode(treatments)
-                let (_, response) = try await URLSession.shared.data(for: request)
-                guard let http = response as? HTTPURLResponse, 200 ..< 300 ~= http.statusCode else {
-                    throw URLError(.badServerResponse)
-                }
-                debug(.nightscout, "Uploaded \(treatments.count) next sensor readings")
-            } catch {
-                debug(.nightscout, "Next sensor reading upload failed: \(error.localizedDescription)")
-            }
-        }
-    }
-}
-
 extension PluginSource {
     func sourceInfo() -> [String: Any]? {
         [GlucoseSourceKey.description.rawValue: "Plugin CGM source"]
@@ -510,7 +441,9 @@ final class UnsureGlucoseStore: ObservableObject {
             defaults.set(old, forKey: enabledKey)
             defaults.removeObject(forKey: oldEnabledKey)
         }
-        return defaults.bool(forKey: enabledKey)
+        // tester/watchmode: unreliable readings are never kept, shown or uploaded; the setting is not offered
+        defaults.set(false, forKey: enabledKey)
+        return false
     }
 
     /// Turning it off drops what is kept; either way the empty set tells the watch at once.

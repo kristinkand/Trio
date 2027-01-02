@@ -82,8 +82,7 @@ extension Home.RootView {
             cgmProgress: state.cgmProgressHighlight,
             cgmStatus: state.cgmDisplayState,
             cgmSensorExpiresAt: state.cgmSensorExpiresAt,
-            cgmWarmupEndsAt: state.cgmWarmupEndsAt,
-            christmas: isChristmasLook
+            cgmWarmupEndsAt: state.cgmWarmupEndsAt
         )
         .onTapGesture {
             if !state.cgmAvailable {
